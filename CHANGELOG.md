@@ -12,3 +12,4 @@ All notable changes to Lavocode will be documented here.
 - Added `npx` execution, local npm linking, and wrapper fallbacks to compiled binaries or Bun sources.
 - Added `@filename` mention search and file-context expansion for prompts.
 - Wired `@general <task>` to the built-in research subagent.
+- Fixed TUI package bundling by externalizing non-current OpenTUI platform packages.

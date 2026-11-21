@@ -12,7 +12,7 @@
   "scripts": {
     "typecheck": "tsc --noEmit -p tsconfig.json",
     "test": "bun test --pass-with-no-tests",
-    "build": "bun build src/index.ts --outdir dist --target bun"
+    "build": "bun run scripts/build.ts"
   },
   "dependencies": {
     "@lavocode/schema": "workspace:*",
