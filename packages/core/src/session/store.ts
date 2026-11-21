@@ -247,6 +247,53 @@ export class SessionStore {
     this.record({ type: "session.updated", session })
   }
 
+  setSessionModel(id: string, modelId: string): Session | undefined {
+    const session = this.getSession(id)
+    if (!session) return undefined
+    const updated: Session = { ...session, modelId, updatedAt: Date.now() }
+    this.db.query("UPDATE sessions SET model_id = ?, updated_at = ? WHERE id = ?").run(modelId, updated.updatedAt, id)
+    this.record({ type: "model.changed", sessionId: id, modelId })
+    this.record({ type: "session.updated", session: updated })
+    return updated
+  }
+
+  clearSession(id: string): boolean {
+    const session = this.getSession(id)
+    if (!session) return false
+    this.db.query("DELETE FROM parts WHERE message_id IN (SELECT id FROM messages WHERE session_id = ?)").run(id)
+    this.db.query("DELETE FROM tool_calls WHERE session_id = ?").run(id)
+    this.db.query("DELETE FROM messages WHERE session_id = ?").run(id)
+    this.db.query("DELETE FROM checkpoints WHERE session_id = ?").run(id)
+    this.db.query("DELETE FROM inbox_items WHERE session_id = ?").run(id)
+    this.db.query("DELETE FROM events WHERE session_id = ?").run(id)
+    const updated: Session = {
+      ...session,
+      title: "New session",
+      status: "idle",
+      updatedAt: Date.now(),
+    }
+    this.db
+      .query("UPDATE sessions SET title = ?, status = ?, updated_at = ? WHERE id = ?")
+      .run(updated.title, updated.status, updated.updatedAt, id)
+    this.record({ type: "session.cleared", sessionId: id })
+    this.record({ type: "session.updated", session: updated })
+    return true
+  }
+
+  permissionGrants(sessionId?: string): string[] {
+    const rows = (
+      sessionId
+        ? this.db.query("SELECT pattern FROM permissions WHERE session_id = ? ORDER BY pattern").all(sessionId)
+        : this.db.query("SELECT pattern FROM permissions ORDER BY session_id, pattern").all()
+    ) as { pattern: string }[]
+    return rows.map((row) => row.pattern)
+  }
+
+  latestEventSeq(): number {
+    const row = this.db.query("SELECT COALESCE(MAX(seq), 0) AS seq FROM events").get() as { seq: number }
+    return row.seq
+  }
+
   private record(event: Event): number {
     const id = newId("evt")
     const now = Date.now()
@@ -339,6 +386,23 @@ export class SessionStore {
       text,
       toolCallId: row.tool_call_id,
       metadata: JSON.parse(row.metadata) as Record<string, unknown>,
+      createdAt: row.created_at,
+    }
+    this.record({ type: "part.updated", part })
+    return part
+  }
+
+  updatePartMetadata(id: string, metadata: Record<string, unknown>): Part | undefined {
+    const row = this.db.query("SELECT * FROM parts WHERE id = ?").get(id) as PartRow | undefined
+    if (!row) return undefined
+    this.db.query("UPDATE parts SET metadata = ? WHERE id = ?").run(JSON.stringify(metadata), id)
+    const part: Part = {
+      id: row.id,
+      messageId: row.message_id,
+      type: row.type as Part["type"],
+      text: row.text,
+      toolCallId: row.tool_call_id,
+      metadata,
       createdAt: row.created_at,
     }
     this.record({ type: "part.updated", part })

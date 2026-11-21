@@ -37,7 +37,10 @@ export async function* ollama(ctx: ProviderContext): AsyncGenerator<StreamChunk>
     }),
   })
   if (!response.ok) {
-    yield { type: "error", message: `Ollama returned ${response.status}: ${await response.text()}` }
+    yield {
+      type: "error",
+      message: `Ollama at ${ctx.baseURL} returned ${response.status}. Start Ollama or run /connect ollama <base-url>.`,
+    }
     return
   }
   if (!response.body) return
@@ -61,6 +64,8 @@ export async function* ollama(ctx: ProviderContext): AsyncGenerator<StreamChunk>
             tool_calls?: Array<{ function?: { name?: string; arguments?: Record<string, unknown> } }>
           }
           done?: boolean
+          prompt_eval_count?: number
+          eval_count?: number
         }
         try {
           payload = JSON.parse(line)
@@ -76,7 +81,14 @@ export async function* ollama(ctx: ProviderContext): AsyncGenerator<StreamChunk>
           if (args !== "{}") yield { type: "tool_call.delta", id, argsDelta: args }
           yield { type: "tool_call.end", id }
         }
-        if (payload.done) yield { type: "finish", reason: "stop" }
+        if (payload.done) {
+          const inputTokens = payload.prompt_eval_count ?? 0
+          const outputTokens = payload.eval_count ?? 0
+          if (inputTokens > 0 || outputTokens > 0) {
+            yield { type: "usage", inputTokens, outputTokens }
+          }
+          yield { type: "finish", reason: "stop" }
+        }
       }
     }
   } finally {

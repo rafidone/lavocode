@@ -2,7 +2,7 @@ import type { Config, StreamChunk, StreamInput, ToolCall } from "@lavocode/schem
 import { newId } from "@lavocode/schema"
 import { EventBus, PermissionBroker, type SessionStore } from "@lavocode/core"
 import { executeTool, openAIToolDefinitions, toolDefinitions } from "@lavocode/tools"
-import { listModels, streamModel } from "@lavocode/providers"
+import { listModels, streamModel, unavailableReason } from "@lavocode/providers"
 import { getAgent, modeSystem } from "./agents.js"
 import { expandMentions, projectContext } from "./project.js"
 
@@ -49,6 +49,15 @@ export class SessionRunner {
     if (!session || !root) throw new Error(`Unknown session: ${sessionId}`)
     if (input.mode && input.mode !== session.mode) this.setMode(sessionId, input.mode)
 
+    const modelId = input.modelId ?? session.modelId
+    const unavailable = await unavailableReason(modelId, this.config)
+    if (unavailable) {
+      this.store.updateSession({ ...session, status: "error" })
+      this.events.publish({ type: "session.status", sessionId, status: "error" })
+      this.events.publish({ type: "error.raised", sessionId, message: unavailable })
+      return ""
+    }
+
     const pending = this.store.pending(sessionId).filter((item) => item.type === "prompt")
     if (pending.length === 0) {
       this.store.enqueue(newId("inb"), sessionId, "prompt", input)
@@ -89,7 +98,6 @@ export class SessionRunner {
       this.events.publish({ type: "context.updated", sessionId, text: context.slice(0, 4000) })
 
       const models = await listModels(this.config)
-      const modelId = input.modelId ?? session.modelId
       const model = models.find((item) => item.id === modelId) ?? models[0]
       if (!model) throw new Error("No models available. Connect a provider or start Ollama.")
 
@@ -158,6 +166,18 @@ export class SessionRunner {
           if (chunk.type === "tool_call.end") {
             const call = calls.get(chunk.id)
             if (call) call.ended = true
+          }
+          if (chunk.type === "usage") {
+            this.store.updatePartMetadata(textPartId, {
+              inputTokens: chunk.inputTokens,
+              outputTokens: chunk.outputTokens,
+            })
+            this.events.publish({
+              type: "usage.updated",
+              sessionId,
+              inputTokens: chunk.inputTokens,
+              outputTokens: chunk.outputTokens,
+            })
           }
           if (chunk.type === "error") throw new Error(chunk.message)
           if (chunk.type === "finish") finish = chunk

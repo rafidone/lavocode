@@ -7,12 +7,20 @@ import { ModelInfo } from "./provider.js"
 export const Event = z.discriminatedUnion("type", [
   z.object({ type: z.literal("session.created"), session: Session }),
   z.object({ type: z.literal("session.updated"), session: Session }),
+  z.object({ type: z.literal("session.cleared"), sessionId: z.string() }),
   z.object({ type: z.literal("session.status"), sessionId: z.string(), status: SessionStatus }),
   z.object({ type: z.literal("message.updated"), messageId: z.string(), sessionId: z.string(), role: z.string() }),
   z.object({ type: z.literal("part.updated"), part: Part }),
+  z.object({ type: z.literal("model.changed"), sessionId: z.string(), modelId: z.string() }),
   z.object({ type: z.literal("model.stream.started"), sessionId: z.string(), modelId: z.string(), at: z.number() }),
   z.object({ type: z.literal("model.stream.delta"), sessionId: z.string(), text: z.string() }),
   z.object({ type: z.literal("model.stream.finished"), sessionId: z.string(), reason: z.string() }),
+  z.object({
+    type: z.literal("usage.updated"),
+    sessionId: z.string(),
+    inputTokens: z.number(),
+    outputTokens: z.number(),
+  }),
   z.object({ type: z.literal("tool.call.started"), sessionId: z.string(), call: ToolCall }),
   z.object({
     type: z.literal("tool.call.finished"),

@@ -14,3 +14,7 @@ All notable changes to Lavocode will be documented here.
 - Wired `@general <task>` to the built-in research subagent.
 - Fixed TUI package bundling by externalizing non-current OpenTUI platform packages.
 - Fixed OpenTUI orphan text errors in conditional TUI states and added render smoke tests.
+- Reworked the TUI with OpenCode-style structured blocks, wide session panel, command palette, model/connect/resume overlays, Markdown export, context and permission viewers, and a working prompt textarea with Enter to send, Shift+Enter for newline, Tab for build/plan, Esc to interrupt, `@` mentions, `/` or Ctrl+P for commands, and Ctrl+C to exit.
+- Wired `/help`, `/models`, `/connect`, `/clear`, `/resume`, `/export`, `/context`, and `/permissions` end-to-end through the typed client, protocol, and local service.
+- Added provider preflight checks, actionable gateway/BYOK/Ollama error messages, live-only event replay, usage events, and token metadata in assistant blocks.
+- Verified the built binary interactively in a real PTY with isolated configuration.

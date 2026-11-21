@@ -56,6 +56,60 @@ describe("local service", () => {
     await rm(projectPath, { recursive: true, force: true })
   })
 
+  test("supports model, permissions, export, and clear routes", async () => {
+    home = await mkdtemp(join(tmpdir(), "lavocode-service-"))
+    process.env.LAVOCODE_HOME = home
+    const projectPath = await mkdtemp(join(tmpdir(), "lavocode-project-"))
+    service = await startService({ projectPath, config: defaultConfig(), token: "test-token", port: 0 })
+    const headers = { authorization: "Bearer test-token", "content-type": "application/json" }
+
+    const created = await fetch(`${service.info.url}/session`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ projectPath }),
+    })
+    const session = (await created.json()) as { id: string }
+    const id = session.id
+
+    const model = await fetch(`${service.info.url}/session/${id}/model`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ modelId: "openai:gpt-4o-mini" }),
+    })
+    expect(model.status).toBe(200)
+    expect((await model.json()) as { modelId: string }).toMatchObject({ modelId: "openai:gpt-4o-mini" })
+
+    const permissions = await fetch(`${service.info.url}/permissions?sessionId=${encodeURIComponent(id)}`, { headers })
+    expect(permissions.status).toBe(200)
+    const permissionsBody = (await permissions.json()) as { text: string }
+    expect(permissionsBody.text).toContain("Permission rules")
+    expect(permissionsBody.text).toContain("Session grants")
+
+    service.store.addMessage({ id: "msg-test", sessionId: id, role: "user", parentId: null, createdAt: 1 })
+    service.store.addPart({
+      id: "part-test",
+      messageId: "msg-test",
+      type: "text",
+      text: "hello export",
+      toolCallId: null,
+      metadata: {},
+      createdAt: 2,
+    })
+
+    const exported = await fetch(`${service.info.url}/session/${id}/export`, { headers })
+    expect(exported.status).toBe(200)
+    const exportBody = (await exported.json()) as { markdown: string }
+    expect(exportBody.markdown).toContain("hello export")
+    expect(exportBody.markdown).toContain("openai:gpt-4o-mini")
+
+    const cleared = await fetch(`${service.info.url}/session/${id}/clear`, { method: "POST", headers })
+    expect(cleared.status).toBe(200)
+    expect((await cleared.json()) as { ok: boolean }).toMatchObject({ ok: true })
+    expect(service.store.detail(id)?.parts).toHaveLength(0)
+
+    await rm(projectPath, { recursive: true, force: true })
+  })
+
   test("config updates preserve stored provider keys", async () => {
     home = await mkdtemp(join(tmpdir(), "lavocode-service-"))
     process.env.LAVOCODE_HOME = home

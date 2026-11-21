@@ -27,8 +27,12 @@ export const SessionDetail = z.object({
   parts: z.array(Part),
   toolCalls: z.array(ToolCall),
 })
+export const ModelInput = z.object({ modelId: z.string() })
 export const ContextInput = z.object({ path: z.string() })
 export const FileSearchInput = z.object({ path: z.string(), query: z.string().optional() })
+export const SessionExport = z.object({ markdown: z.string() })
+export const PermissionInput = z.object({ sessionId: z.string().optional() })
+export const PermissionsSummary = z.object({ text: z.string() })
 
 export type RouteDefinition = {
   method: "GET" | "POST" | "PUT" | "DELETE"
@@ -93,6 +97,25 @@ export const routes = {
     body: ModeInput,
     response: Session,
   },
+  sessionModel: {
+    method: "POST",
+    path: "/session/:id/model",
+    summary: "Switch session model",
+    body: ModelInput,
+    response: Session,
+  },
+  sessionClear: {
+    method: "POST",
+    path: "/session/:id/clear",
+    summary: "Clear a conversation",
+    response: z.object({ ok: z.boolean() }),
+  },
+  sessionExport: {
+    method: "GET",
+    path: "/session/:id/export",
+    summary: "Export a session as Markdown",
+    response: SessionExport,
+  },
   sessionInterrupt: {
     method: "POST",
     path: "/session/:id/interrupt",
@@ -133,6 +156,13 @@ export const routes = {
     query: FileSearchInput,
     response: z.array(z.string()),
   },
+  permissionsGet: {
+    method: "GET",
+    path: "/permissions",
+    summary: "Read permission rules and grants",
+    query: PermissionInput,
+    response: PermissionsSummary,
+  },
   events: {
     method: "GET",
     path: "/events",
@@ -147,8 +177,12 @@ export type ModeInput = z.infer<typeof ModeInput>
 export type AnswerInput = z.infer<typeof AnswerInput>
 export type ConnectInput = z.infer<typeof ConnectInput>
 export type SessionDetail = z.infer<typeof SessionDetail>
+export type ModelInput = z.infer<typeof ModelInput>
 export type ContextInput = z.infer<typeof ContextInput>
 export type FileSearchInput = z.infer<typeof FileSearchInput>
+export type SessionExport = z.infer<typeof SessionExport>
+export type PermissionInput = z.infer<typeof PermissionInput>
+export type PermissionsSummary = z.infer<typeof PermissionsSummary>
 
 export type RouteName = keyof typeof routes
 export type Route = (typeof routes)[RouteName]

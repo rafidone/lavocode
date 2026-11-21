@@ -44,10 +44,15 @@ function isLavocodeRoot(root) {
 }
 
 function binaryCandidate(directory, source) {
-  const command = path.join(directory, "bin", `lavocode${extension}`)
-  if (!isFile(command)) return undefined
-  const tui = path.join(directory, "bin", `lavocode-tui${extension}`)
-  return { command, args, tui: isFile(tui) ? tui : undefined, source }
+  const commandName = `lavocode${extension}`
+  const tuiName = `lavocode-tui${extension}`
+  for (const base of [path.join(directory, "bin"), directory]) {
+    const command = path.join(base, commandName)
+    if (!isFile(command)) continue
+    const tui = path.join(base, tuiName)
+    return { command, args, tui: isFile(tui) ? tui : undefined, source }
+  }
+  return undefined
 }
 
 function installedCandidate() {
@@ -106,7 +111,7 @@ function sourceCandidate() {
   for (const root of localRoots()) {
     const cli = path.join(root, "packages", "cli", "src", "index.ts")
     if (!isFile(cli)) continue
-    return { command: bun, args: ["run", cli, ...args], tui: undefined, source: "Bun source" }
+    return { command: bun, args: ["run", `--cwd=${root}`, cli, ...args], tui: undefined, source: "Bun source" }
   }
   return undefined
 }

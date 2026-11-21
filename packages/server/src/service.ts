@@ -11,6 +11,8 @@ import {
   CreateSessionInput,
   FileSearchInput,
   ModeInput,
+  ModelInput,
+  PermissionInput,
   routes,
   SessionDetail,
 } from "@lavocode/protocol/routes"
@@ -107,6 +109,79 @@ async function ensureDirectory(path: string): Promise<void> {
   if (!info?.isDirectory()) throw new Error(`Not a directory: ${path}`)
 }
 
+type SessionSnapshot = NonNullable<ReturnType<SessionStore["detail"]>>
+
+function exportMarkdown(detail: SessionSnapshot): string {
+  const lines: string[] = [
+    `# ${detail.session.title}`,
+    "",
+    `- Session: \`${detail.session.id}\``,
+    `- Agent: \`${detail.session.agentId}\``,
+    `- Mode: \`${detail.session.mode}\``,
+    `- Model: \`${detail.session.modelId}\``,
+    `- Created: ${new Date(detail.session.createdAt).toISOString()}`,
+    "",
+  ]
+  for (const message of detail.messages) {
+    const parts = detail.parts
+      .filter((part) => part.messageId === message.id)
+      .sort((left, right) => left.createdAt - right.createdAt)
+    if (parts.length === 0) continue
+    if (message.role === "user") {
+      const text = parts
+        .filter((part) => part.type === "text")
+        .map((part) => part.text)
+        .join("\n")
+        .trim()
+      if (text) lines.push(`## User`, "", text, "")
+      continue
+    }
+    if (message.role === "assistant") {
+      const text = parts
+        .filter((part) => part.type === "text")
+        .map((part) => part.text)
+        .join("\n")
+        .trim()
+      if (text) lines.push(`## Assistant`, "", text, "")
+      for (const part of parts.filter((item) => item.type === "tool_call")) {
+        const name = String(part.metadata.name ?? "tool")
+        lines.push(`- Tool: \`${name}\` ${part.text}`)
+      }
+      if (parts.some((part) => part.type === "tool_call")) lines.push("")
+      continue
+    }
+    for (const part of parts.filter((item) => item.type === "tool_result")) {
+      const ok = part.metadata.ok === true
+      lines.push(`- Tool result (${ok ? "ok" : "error"}): ${part.text.replaceAll("\n", " ")}`)
+    }
+  }
+  return `${lines.join("\n").trimEnd()}\n`
+}
+
+function permissionsSummary(config: Config, store: SessionStore, sessionId?: string): string {
+  const permissions = config.permissions as Record<string, unknown>
+  const rules: Record<string, string> = {}
+  for (const [key, value] of Object.entries(permissions)) {
+    if (key === "default" || key === "rules") continue
+    if (value === "allow" || value === "ask" || value === "deny") rules[key] = value
+  }
+  const nested = permissions.rules as Record<string, string> | undefined
+  if (nested) Object.assign(rules, nested)
+
+  const lines = ["Permission rules", ""]
+  if (typeof permissions.default === "string") lines.push(`default: ${permissions.default}`)
+  for (const [pattern, decision] of Object.entries(rules).sort(([left], [right]) => left.localeCompare(right))) {
+    lines.push(`${pattern}: ${decision}`)
+  }
+  if (lines.length === 2) lines.push("default: ask")
+
+  lines.push("", "Session grants")
+  const grants = store.permissionGrants(sessionId)
+  if (grants.length === 0) lines.push("(none)")
+  else for (const grant of grants) lines.push(`allow: ${grant}`)
+  return `${lines.join("\n")}\n`
+}
+
 async function readJson(request: Request): Promise<unknown> {
   try {
     return await request.json()
@@ -152,12 +227,15 @@ function sseResponse(stream: AsyncGenerator<string>, signal: AbortSignal): Respo
 }
 
 async function* eventSource(store: SessionStore, events: EventBus, request: Request, afterSeq: number) {
+  const live = events.stream(request.signal)
   yield ": connected\n\n"
   yield `data: ${JSON.stringify({ type: "status.updated", sessionId: "", text: "connected" })}\n\n`
-  for (const event of store.events(undefined, afterSeq)) {
+  // `after=0` means live-only: the TUI loads history through getSession.
+  const replayAfter = afterSeq > 0 ? afterSeq : store.latestEventSeq()
+  for (const event of store.events(undefined, replayAfter)) {
     yield `data: ${JSON.stringify(event)}\n\n`
   }
-  for await (const event of events.stream(request.signal)) {
+  for await (const event of live) {
     yield `data: ${JSON.stringify(event)}\n\n`
   }
 }
@@ -238,16 +316,35 @@ export async function startService(options: ServiceOptions = {}): Promise<Lavoco
       return json(store.getSession(modeParams.id!))
     }
 
+    const modelParams = matchPath(pathname, routes.sessionModel.path)
+    if (modelParams && method === routes.sessionModel.method) {
+      const input = ModelInput.parse(await readJson(request))
+      const session = store.setSessionModel(modelParams.id!, input.modelId)
+      return session ? json(session) : errorResponse("Session not found", 404)
+    }
+
+    const clearParams = matchPath(pathname, routes.sessionClear.path)
+    if (clearParams && method === routes.sessionClear.method) {
+      runner.interrupt(clearParams.id!)
+      return json({ ok: store.clearSession(clearParams.id!) })
+    }
+
+    const exportParams = matchPath(pathname, routes.sessionExport.path)
+    if (exportParams && method === routes.sessionExport.method) {
+      const detail = store.detail(exportParams.id!)
+      return detail ? json({ markdown: exportMarkdown(detail) }) : errorResponse("Session not found", 404)
+    }
+
     const interruptParams = matchPath(pathname, routes.sessionInterrupt.path)
     if (interruptParams && method === routes.sessionInterrupt.method) {
       runner.interrupt(interruptParams.id!)
       return json({ ok: true })
     }
 
-    const permissionParams = matchPath(pathname, routes.permissionAnswer.path)
-    if (permissionParams && method === routes.permissionAnswer.method) {
+    const answerParams = matchPath(pathname, routes.permissionAnswer.path)
+    if (answerParams && method === routes.permissionAnswer.method) {
       const input = AnswerInput.parse(await readJson(request))
-      return json({ ok: permissions.answer(permissionParams.id!, input.decision, input.remember) })
+      return json({ ok: permissions.answer(answerParams.id!, input.decision, input.remember) })
     }
 
     if (matchPath(pathname, routes.modelsList.path) && method === routes.modelsList.method) {
@@ -275,6 +372,12 @@ export async function startService(options: ServiceOptions = {}): Promise<Lavoco
     if (matchPath(pathname, routes.fileSearch.path) && method === routes.fileSearch.method) {
       const input = FileSearchInput.parse(Object.fromEntries(url.searchParams))
       return json(await searchFiles(resolve(input.path), input.query))
+    }
+
+    if (matchPath(pathname, routes.permissionsGet.path) && method === routes.permissionsGet.method) {
+      const input = PermissionInput.parse(Object.fromEntries(url.searchParams))
+      if (input.sessionId && !store.getSession(input.sessionId)) return errorResponse("Session not found", 404)
+      return json({ text: permissionsSummary(config, store, input.sessionId) })
     }
 
     if (matchPath(pathname, routes.events.path) && method === routes.events.method) {

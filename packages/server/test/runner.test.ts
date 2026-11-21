@@ -68,6 +68,7 @@ describe("SessionRunner", () => {
         }
         return new Response(
           sse({ choices: [{ delta: { content: "Done" } }] }) +
+            sse({ usage: { prompt_tokens: 11, completion_tokens: 7 } }) +
             sse({ choices: [{ delta: {}, finish_reason: "stop" }] }) +
             "data: [DONE]\n\n",
           { headers: { "content-type": "text/event-stream" } },
@@ -103,5 +104,37 @@ describe("SessionRunner", () => {
       output: expect.stringContaining("hello"),
     })
     expect(store.detail(session.id)?.toolCalls.map((call) => call.id)).toContain("call_1")
+    expect(events).toContainEqual({
+      type: "usage.updated",
+      sessionId: session.id,
+      inputTokens: 11,
+      outputTokens: 7,
+    })
+  })
+
+  test("reports an actionable error when the Lavocode gateway is unreachable", async () => {
+    const project = await mkdtemp(join(tmpdir(), "lavocode-runner-project-"))
+    const home = await mkdtemp(join(tmpdir(), "lavocode-runner-home-"))
+    dirs.push(project, home)
+
+    const config = { ...defaultConfig(), gatewayURL: "http://127.0.0.1:9" }
+    const bus = new EventBus()
+    const store = new SessionStore(join(home, "test.db"), (event) => bus.publish(event))
+    stores.push(store)
+    const session = store.createSession(project)
+    const events: Event[] = []
+    const unsubscribe = bus.subscribe((event) => events.push(event))
+    const permissions = new PermissionBroker(config, store, bus)
+    const runner = new SessionRunner(config, store, bus, permissions)
+
+    await runner.run(session.id, { text: "hi" })
+    unsubscribe()
+
+    expect(events).toContainEqual({
+      type: "error.raised",
+      sessionId: session.id,
+      message: expect.stringContaining("Lavocode gateway at http://127.0.0.1:9 is unreachable"),
+    })
+    expect(store.getSession(session.id)?.status).toBe("error")
   })
 })

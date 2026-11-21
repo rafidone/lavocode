@@ -37,11 +37,12 @@ const openAICompatibleProvider = (id: ProviderId, baseURL: (config: Config) => s
     }
   },
   stream(model, input, config, signal) {
-    return openAICompatible(contextFor(model, input, config, baseURL(config), config.providers[id]?.apiKey, signal))
+    return openAICompatible(contextFor(id, model, input, config, baseURL(config), config.providers[id]?.apiKey, signal))
   },
 })
 
 function contextFor(
+  provider: ProviderId,
   model: string,
   input: StreamInput,
   config: Config,
@@ -49,7 +50,7 @@ function contextFor(
   apiKey?: string,
   signal?: AbortSignal,
 ): ProviderContext {
-  return { model, input, config, baseURL, apiKey, signal }
+  return { provider, model, input, config, baseURL, apiKey, signal }
 }
 
 const providers: Record<ProviderId, Provider> = {
@@ -65,6 +66,7 @@ const providers: Record<ProviderId, Provider> = {
     stream(model, input, config, signal) {
       return gemini(
         contextFor(
+          "gemini",
           model,
           input,
           config,
@@ -82,7 +84,15 @@ const providers: Record<ProviderId, Provider> = {
     },
     stream(model, input, config, signal) {
       return anthropic(
-        contextFor(model, input, config, "https://api.anthropic.com", config.providers.anthropic?.apiKey, signal),
+        contextFor(
+          "anthropic",
+          model,
+          input,
+          config,
+          "https://api.anthropic.com",
+          config.providers.anthropic?.apiKey,
+          signal,
+        ),
       )
     },
   },
@@ -110,6 +120,7 @@ const providers: Record<ProviderId, Provider> = {
     stream(model, input, config, signal) {
       return ollama(
         contextFor(
+          "ollama",
           model,
           input,
           config,
@@ -145,6 +156,46 @@ export async function listModels(config: Config): Promise<ModelInfo[]> {
   return [...dynamic, ...enabledFallback]
 }
 
+export async function unavailableReason(modelId: string, config: Config): Promise<string | undefined> {
+  const { provider } = parseModel(modelId)
+  if (!providers[provider]) {
+    return `Unknown provider "${provider}". Run /models to choose an available model.`
+  }
+
+  const setting = config.providers[provider]
+  if (setting?.enabled === false) {
+    return `Provider ${provider} is disabled in configuration. Run /connect ${provider} to enable it.`
+  }
+
+  if (provider === "lavocode") {
+    const baseURL = config.gatewayURL.replace(/\/$/, "")
+    if (!baseURL) return "Lavocode gateway is not configured. Run /connect lavocode <url>."
+    try {
+      const response = await fetch(`${baseURL}/v1/models`, { signal: AbortSignal.timeout(1200) })
+      if (!response.ok) throw new Error(`HTTP ${response.status}`)
+      return undefined
+    } catch {
+      return `Lavocode gateway at ${baseURL} is unreachable. Run /connect lavocode <url> or choose another provider with /models.`
+    }
+  }
+
+  if (provider === "ollama") {
+    const baseURL = (setting?.baseURL ?? "http://127.0.0.1:11434").replace(/\/$/, "")
+    try {
+      const response = await fetch(`${baseURL}/api/tags`, { signal: AbortSignal.timeout(1200) })
+      if (!response.ok) throw new Error(`HTTP ${response.status}`)
+      return undefined
+    } catch {
+      return `Ollama is unreachable at ${baseURL}. Start Ollama or run /connect ollama <base-url>.`
+    }
+  }
+
+  if (!setting?.apiKey) {
+    return `No API key configured for ${provider}. Run /connect ${provider} <api-key>.`
+  }
+  return undefined
+}
+
 export async function* streamModel(
   input: StreamInput,
   config: Config,
@@ -160,6 +211,22 @@ export async function* streamModel(
   try {
     for await (const chunk of stream) yield chunk
   } catch (error) {
-    if (!signal?.aborted) yield { type: "error", message: error instanceof Error ? error.message : String(error) }
+    if (signal?.aborted) return
+    const message = error instanceof Error ? error.message : String(error)
+    if (provider === "lavocode" && /fetch failed|ECONNREFUSED|ENOTFOUND|timeout/i.test(message)) {
+      yield {
+        type: "error",
+        message: `Lavocode gateway at ${config.gatewayURL} is unreachable. Run /connect lavocode <url> or choose another provider with /models.`,
+      }
+      return
+    }
+    if (provider === "ollama" && /fetch failed|ECONNREFUSED|ENOTFOUND|timeout/i.test(message)) {
+      yield {
+        type: "error",
+        message: `Ollama is unreachable at ${config.providers.ollama?.baseURL ?? "http://127.0.0.1:11434"}. Start Ollama or run /connect ollama <base-url>.`,
+      }
+      return
+    }
+    yield { type: "error", message }
   }
 }

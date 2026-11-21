@@ -1,4 +1,4 @@
-import type { Config, ModelInfo, StreamChunk, StreamInput } from "@lavocode/schema"
+import type { Config, ModelInfo, ProviderId, StreamChunk, StreamInput } from "@lavocode/schema"
 
 export interface Provider {
   id: ModelInfo["provider"]
@@ -7,6 +7,7 @@ export interface Provider {
 }
 
 export type ProviderContext = {
+  provider: ProviderId
   baseURL: string
   apiKey?: string
   model: string

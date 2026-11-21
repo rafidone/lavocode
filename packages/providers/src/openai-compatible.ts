@@ -49,12 +49,26 @@ export async function* openAICompatible(ctx: ProviderContext): AsyncGenerator<St
     }),
   })
   if (!response.ok) {
-    yield { type: "error", message: `${ctx.baseURL} returned ${response.status}: ${await response.text()}` }
+    const body = (await response.text()).slice(0, 300)
+    if (ctx.provider === "lavocode") {
+      yield {
+        type: "error",
+        message: `Lavocode gateway at ${ctx.baseURL} is unavailable or misconfigured (HTTP ${response.status}). Run /connect lavocode <url>. ${body}`,
+      }
+    } else if (response.status === 401 || response.status === 403) {
+      yield {
+        type: "error",
+        message: `${ctx.provider} rejected the API key (HTTP ${response.status}). Run /connect ${ctx.provider} <api-key>.`,
+      }
+    } else {
+      yield { type: "error", message: `${ctx.provider} returned ${response.status}: ${body}` }
+    }
     return
   }
 
   const toolArgs = new Map<number, string>()
   const toolMeta = new Map<number, { id: string; name: string }>()
+  let usageEmitted = false
   for await (const line of sseLines(response, ctx.signal)) {
     if (line === "[DONE]") break
     let payload: {
@@ -70,11 +84,25 @@ export async function* openAICompatible(ctx: ProviderContext): AsyncGenerator<St
         }
         finish_reason?: string | null
       }>
+      usage?: {
+        prompt_tokens?: number
+        completion_tokens?: number
+        input_tokens?: number
+        output_tokens?: number
+      }
     }
     try {
       payload = JSON.parse(line)
     } catch {
       continue
+    }
+    if (!usageEmitted && payload.usage) {
+      const inputTokens = payload.usage.prompt_tokens ?? payload.usage.input_tokens ?? 0
+      const outputTokens = payload.usage.completion_tokens ?? payload.usage.output_tokens ?? 0
+      if (inputTokens > 0 || outputTokens > 0) {
+        usageEmitted = true
+        yield { type: "usage", inputTokens, outputTokens }
+      }
     }
     const choice = payload.choices?.[0]
     if (!choice) continue
