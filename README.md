@@ -1,0 +1,103 @@
+# Lavocode
+
+An open-source monochrome terminal AI coding agent.
+
+---
+
+## Overview
+
+Lavocode starts a local authenticated service in your project, streams model output into a quiet terminal UI, and keeps every session in local SQLite. It uses a free built-in gateway by default and can switch to bring-your-own-key or local providers without changing the agent loop.
+
+`build` mode can read, edit, and run commands. `plan` mode is read-only. Mutations and shell commands pass through granular permissions before they execute, and project instructions are discovered from `AGENTS.md` at startup.
+
+## Quick Start
+
+Run it immediately, with no installation:
+
+```bash
+npx lavocode
+```
+
+Install globally with npm or Bun:
+
+```bash
+npm install -g lavocode
+bun add -g lavocode
+```
+
+Install the standalone binary:
+
+```bash
+curl -fsSL https://lavocode.dev/install | bash
+```
+
+```powershell
+irm https://lavocode.dev/install.ps1 | iex
+```
+
+`lavocode` is the single official command. There are no aliases.
+
+## Key Capabilities
+
+- Muted monochrome terminal interface with a five-cell Ping-Pong Nucleus (`● • · · ·`), elapsed timer, live status, and a tool trail for every model action.
+- `build` mode by default for full-access coding, `plan` mode for read-only exploration with `Tab`, and `@general <task>` for the multistep research subagent.
+- Built-in tools: `Read`, `Edit`, `Write`, `Grep`, `Glob`, `Bash`, and `Task`, gated by `Allow once`, `Always allow for session`, and `Deny`.
+- `@filename` mentions attach project files to the prompt, and `AGENTS.md` files are discovered from the project root and nested directories.
+
+## AI Providers & Configuration
+
+| Access                | Provider   | Config ID    | API key | Notes                                                      |
+| --------------------- | ---------- | ------------ | ------- | ---------------------------------------------------------- |
+| Built-in free gateway | Lavocode   | `lavocode`   | No      | Default access, starting with `lavocode/free-default`      |
+| BYOK                  | OpenRouter | `openrouter` | Yes     | Broad model catalog through one OpenAI-compatible endpoint |
+| BYOK                  | Gemini     | `gemini`     | Yes     | Google Gemini streaming with tool calls                    |
+| BYOK                  | Groq       | `groq`       | Yes     | Fast OpenAI-compatible inference                           |
+| BYOK                  | OpenAI     | `openai`     | Yes     | OpenAI chat and tool-call models                           |
+| BYOK                  | Anthropic  | `anthropic`  | Yes     | Claude models with native tool use                         |
+| Local                 | Ollama     | `ollama`     | No      | Runs against a local Ollama daemon                         |
+
+Configuration lives at `~/.lavocode/config.json`. You can store keys there or connect a provider with `lavocode connect <provider> <key>`.
+
+```json
+{
+  "version": 1,
+  "defaultModel": "lavocode/free-default",
+  "theme": "lavocode-mono",
+  "providers": {
+    "lavocode": { "enabled": true },
+    "openrouter": { "enabled": true, "apiKey": "${env:OPENROUTER_API_KEY}" },
+    "ollama": { "enabled": true, "baseURL": "${env:OLLAMA_BASE_URL}" }
+  }
+}
+```
+
+## CLI Commands & Keybindings
+
+| Command                             | Purpose                                                        |
+| ----------------------------------- | -------------------------------------------------------------- |
+| `lavocode [path]`                   | Start the terminal UI in the current or given directory        |
+| `lavocode run "task" [--yes]`       | Run one task without the UI; `--yes` auto-approves permissions |
+| `lavocode connect <provider> [key]` | Store a provider API key in local config                       |
+| `lavocode models`                   | List available models from connected providers                 |
+| `lavocode doctor`                   | Show version, home paths, service state, and providers         |
+| `lavocode serve [--port N]`         | Start the local authenticated service                          |
+
+| Key   | Action                                                   |
+| ----- | -------------------------------------------------------- |
+| `Tab` | Toggle between `build` and `plan` mode                   |
+| `Esc` | Interrupt the active run                                 |
+| `@`   | Search project files and insert a mention                |
+| `/`   | Start slash commands: `/models`, `/connect`, and `/help` |
+
+## Architecture & Contributing / License
+
+Lavocode is a Bun and TypeScript monorepo with a strict dependency direction:
+
+- `packages/schema` defines shared contracts and validation.
+- `packages/core`, `packages/tools`, `packages/providers`, and `packages/theme` implement state, permissions, tools, model access, and the monochrome design system.
+- `packages/protocol`, `packages/server`, and `packages/client` provide the local service and generated typed client.
+- `packages/cli` and `packages/tui` provide the command-line entry point and terminal interface.
+- `services/gateway` is the Cloudflare Worker for free model access.
+- `scripts/` and `npm/` contain binary builds, installers, release tooling, and the npm wrapper.
+
+MIT licensed. See [LICENSE](./LICENSE). Development guidance lives in [CONTRIBUTING.md](./CONTRIBUTING.md) and [AGENTS.md](./AGENTS.md).

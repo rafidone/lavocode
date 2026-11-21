@@ -1,0 +1,11 @@
+name = "lavocode-gateway"
+main = "src/index.ts"
+compatibility_date = "2026-11-21"
+
+[vars]
+UPSTREAM_URL = "https://openrouter.ai/api/v1"
+FALLBACK_MODEL = "lavocode/free-flash"
+REQUESTS_PER_MINUTE = "30"
+
+# Set secrets with:
+# wrangler secret put UPSTREAM_API_KEY

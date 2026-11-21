@@ -1,0 +1,107 @@
+import { afterEach, describe, expect, test } from "bun:test"
+import { mkdtemp, rm, writeFile } from "node:fs/promises"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+import { defaultConfig, type Event } from "@lavocode/schema"
+import { EventBus, PermissionBroker, SessionStore } from "@lavocode/core"
+import { SessionRunner } from "../src/runner.js"
+
+const dirs: string[] = []
+const stores: SessionStore[] = []
+let server: ReturnType<typeof Bun.serve> | undefined
+
+afterEach(async () => {
+  server?.stop(true)
+  server = undefined
+  for (const store of stores) store.close()
+  stores.length = 0
+  await Promise.all(dirs.map((dir) => rm(dir, { recursive: true, force: true })))
+  dirs.length = 0
+})
+
+function sse(value: unknown): string {
+  return `data: ${JSON.stringify(value)}\n\n`
+}
+
+describe("SessionRunner", () => {
+  test("emits tool call events for model tool calls", async () => {
+    const project = await mkdtemp(join(tmpdir(), "lavocode-runner-project-"))
+    const home = await mkdtemp(join(tmpdir(), "lavocode-runner-home-"))
+    dirs.push(project, home)
+    await writeFile(join(project, "a.txt"), "hello\n")
+
+    let chatRequests = 0
+    let systemPrompt = ""
+    server = Bun.serve({
+      port: 0,
+      async fetch(request) {
+        const pathname = new URL(request.url).pathname
+        if (pathname === "/v1/models") {
+          return Response.json({ data: [{ id: "free-default", context_length: 128000 }] })
+        }
+        if (pathname !== "/v1/chat/completions") return new Response("not found", { status: 404 })
+        const body = (await request.json()) as { messages?: Array<{ role?: string; content?: unknown }> }
+        const system = body.messages?.find((message) => message.role === "system")?.content
+        if (typeof system === "string") systemPrompt = system
+        chatRequests++
+        if (chatRequests === 1) {
+          return new Response(
+            sse({
+              choices: [
+                {
+                  delta: {
+                    tool_calls: [
+                      {
+                        index: 0,
+                        id: "call_1",
+                        function: { name: "read", arguments: JSON.stringify({ path: "a.txt" }) },
+                      },
+                    ],
+                  },
+                },
+              ],
+            }) +
+              sse({ choices: [{ delta: {}, finish_reason: "tool_calls" }] }) +
+              "data: [DONE]\n\n",
+            { headers: { "content-type": "text/event-stream" } },
+          )
+        }
+        return new Response(
+          sse({ choices: [{ delta: { content: "Done" } }] }) +
+            sse({ choices: [{ delta: {}, finish_reason: "stop" }] }) +
+            "data: [DONE]\n\n",
+          { headers: { "content-type": "text/event-stream" } },
+        )
+      },
+    })
+
+    const config = { ...defaultConfig(), gatewayURL: server.url.toString().replace(/\/$/, "") }
+    const bus = new EventBus()
+    const store = new SessionStore(join(home, "test.db"), (event) => bus.publish(event))
+    stores.push(store)
+    const session = store.createSession(project)
+    const events: Event[] = []
+    const unsubscribe = bus.subscribe((event) => events.push(event))
+    const permissions = new PermissionBroker(config, store, bus)
+    const runner = new SessionRunner(config, store, bus, permissions)
+
+    await runner.run(session.id, { text: "read @a.txt" })
+    unsubscribe()
+    expect(systemPrompt).toContain("Mentioned files")
+    expect(systemPrompt).toContain("hello")
+
+    expect(events).toContainEqual({
+      type: "tool.call.started",
+      sessionId: session.id,
+      call: expect.objectContaining({ id: "call_1", label: "Read", status: "running" }),
+    })
+    expect(events).toContainEqual({
+      type: "tool.call.finished",
+      sessionId: session.id,
+      callId: "call_1",
+      ok: true,
+      output: expect.stringContaining("hello"),
+    })
+    expect(store.detail(session.id)?.toolCalls.map((call) => call.id)).toContain("call_1")
+  })
+})

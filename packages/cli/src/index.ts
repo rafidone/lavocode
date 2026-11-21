@@ -1,0 +1,321 @@
+import { homedir } from "node:os"
+import { basename, join, resolve } from "node:path"
+import { fileURLToPath } from "node:url"
+import { LavocodeClient } from "@lavocode/client"
+import { ProviderId, VERSION, type Event } from "@lavocode/schema"
+import { readServiceInfo, startService, type LavocodeService } from "@lavocode/server"
+
+const args = process.argv.slice(2)
+
+type Connection = {
+  client: LavocodeClient
+  url: string
+  token: string
+  service?: LavocodeService
+}
+
+function printVersion() {
+  console.log(`lavocode ${VERSION}`)
+}
+
+function printHelp() {
+  console.log(`lavocode ${VERSION}
+
+Usage:
+  lavocode [path]                  Start the terminal UI
+  lavocode run "task" [--yes]      Run one task without the UI
+  lavocode serve [--port N]        Start the local service
+  lavocode models                  List available models
+  lavocode connect <provider> <key> Connect a provider
+  lavocode doctor                  Show environment diagnostics
+  lavocode update                  Update Lavocode
+  lavocode --version               Print version
+  lavocode --help                  Print help
+
+Only the "lavocode" command is installed. There are no aliases.`)
+}
+
+async function ask(question: string): Promise<string> {
+  process.stdout.write(question)
+  return new Promise((resolveAnswer) => {
+    let value = ""
+    process.stdin.setEncoding("utf8")
+    const onData = (chunk: string) => {
+      value += chunk
+      if (value.includes("\n")) {
+        process.stdin.off("data", onData)
+        process.stdin.pause()
+        resolveAnswer(value.trim())
+      }
+    }
+    process.stdin.on("data", onData)
+    process.stdin.resume()
+  })
+}
+
+async function askSecret(question: string): Promise<string> {
+  if (!process.stdin.isTTY || !process.stdout.isTTY) return ask(question)
+  process.stdout.write(question)
+  return new Promise((resolveAnswer) => {
+    let value = ""
+    const stdin = process.stdin
+    stdin.setRawMode?.(true)
+    stdin.setEncoding("utf8")
+    const onData = (chunk: string) => {
+      for (const char of chunk) {
+        if (char === "\r" || char === "\n") {
+          stdin.setRawMode?.(false)
+          stdin.off("data", onData)
+          stdin.pause()
+          process.stdout.write("\n")
+          resolveAnswer(value.trim())
+          return
+        }
+        if (char === "\u0003") {
+          stdin.setRawMode?.(false)
+          process.exit(130)
+        }
+        if (char === "\u007f" || char === "\b") {
+          value = value.slice(0, -1)
+          process.stdout.write("\b \b")
+          continue
+        }
+        value += char
+        process.stdout.write("*")
+      }
+    }
+    stdin.on("data", onData)
+    stdin.resume()
+  })
+}
+
+async function withConnection(projectPath: string, fn: (connection: Connection) => Promise<void>): Promise<void> {
+  const info = await readServiceInfo()
+  if (info) {
+    await fn({ client: new LavocodeClient(info.url, info.token), url: info.url, token: info.token })
+    return
+  }
+  const service = await startService({ projectPath })
+  process.once("exit", () => service.server.stop(true))
+  try {
+    await fn({
+      client: new LavocodeClient(service.info.url, service.info.token),
+      url: service.info.url,
+      token: service.info.token,
+      service,
+    })
+  } finally {
+    await service.stop()
+  }
+}
+
+function lavocodeHome(): string {
+  return process.env.LAVOCODE_HOME || join(homedir(), ".lavocode")
+}
+
+function runningFromBun(): boolean {
+  return /^bun(?:-[^.]+)?(?:\.exe)?$/.test(basename(process.execPath))
+}
+
+function tuiLauncher(): { command: string; args: string[] } {
+  const override = process.env.LAVOCODE_TUI_BIN
+  if (override) return { command: override, args: [] }
+  if (runningFromBun()) {
+    return { command: process.execPath, args: [fileURLToPath(new URL("../../tui/src/main.ts", import.meta.url))] }
+  }
+  const name = process.platform === "win32" ? "lavocode-tui.exe" : "lavocode-tui"
+  return { command: join(lavocodeHome(), "bin", name), args: [] }
+}
+
+async function launchTuiProcess(connection: Connection, projectPath: string) {
+  const launcher = tuiLauncher()
+  try {
+    const child = Bun.spawn([launcher.command, ...launcher.args], {
+      stdin: "inherit",
+      stdout: "inherit",
+      stderr: "inherit",
+      env: {
+        ...process.env,
+        LAVOCODE_URL: connection.url,
+        LAVOCODE_TOKEN: connection.token,
+        LAVOCODE_PROJECT: projectPath,
+      },
+    })
+    const code = await child.exited
+    if (code !== 0) process.exitCode = code
+  } catch (error) {
+    throw new Error(`Unable to start the Lavocode interface: ${error instanceof Error ? error.message : String(error)}`)
+  }
+}
+
+async function commandServe(rest: string[]) {
+  const pathArgs: string[] = []
+  let port: number | undefined
+  for (let index = 0; index < rest.length; index++) {
+    const item = rest[index]!
+    if (item === "--port") {
+      port = Number(rest[++index])
+      continue
+    }
+    if (item.startsWith("--port=")) {
+      port = Number(item.slice("--port=".length))
+      continue
+    }
+    if (!item.startsWith("--")) pathArgs.push(item)
+  }
+  const projectPath = resolve(pathArgs[0] ?? process.cwd())
+  const service = await startService({ projectPath, port: port && Number.isFinite(port) ? port : undefined })
+  console.log(`lavocode service listening on ${service.info.url}`)
+  console.log(`token: ${service.info.token}`)
+  const shutdown = async () => {
+    await service.stop()
+    process.exit(0)
+  }
+  process.on("SIGINT", () => void shutdown())
+  process.on("SIGTERM", () => void shutdown())
+}
+
+async function commandModels() {
+  await withConnection(process.cwd(), async ({ client }) => {
+    const models = await client.models()
+    if (models.length === 0) {
+      console.log("No models available. Connect a provider or start Ollama.")
+      return
+    }
+    const width = Math.max(...models.map((model) => model.id.length))
+    for (const model of models) {
+      console.log(`${model.id.padEnd(width)}  ${model.name}  [${model.costTier}]`)
+    }
+  })
+}
+
+async function commandConnect(rest: string[]) {
+  const provider = rest[0]
+  const parsed = ProviderId.safeParse(provider)
+  if (!parsed.success) {
+    console.error("Usage: lavocode connect <openrouter|gemini|groq|ollama|openai|anthropic|lavocode> <api-key>")
+    process.exitCode = 1
+    return
+  }
+  let apiKey = rest[1]
+  if (!apiKey && parsed.data !== "lavocode" && parsed.data !== "ollama") {
+    apiKey = await askSecret(`API key for ${parsed.data}: `)
+  }
+  await withConnection(process.cwd(), async ({ client }) => {
+    await client.connect({ provider: parsed.data, apiKey: apiKey || undefined })
+    console.log(`Connected ${parsed.data}`)
+  })
+}
+
+async function commandRun(rest: string[]) {
+  const autoApprove = rest.includes("--yes")
+  const text = rest
+    .filter((item) => item !== "--yes")
+    .join(" ")
+    .trim()
+  if (!text) {
+    console.error('Usage: lavocode run "task" [--yes]')
+    process.exitCode = 1
+    return
+  }
+  const projectPath = process.cwd()
+  await withConnection(projectPath, async ({ client }) => {
+    const session = await client.createSession({ projectPath })
+    const controller = new AbortController()
+    const iterator = client.events(controller.signal)[Symbol.asyncIterator]()
+    let pending = iterator.next()
+    await client.prompt(session.id, { text })
+
+    let started = false
+    let received = false
+    while (true) {
+      const result = await pending
+      if (result.done) break
+      const event: Event = result.value
+      if ("sessionId" in event && event.sessionId && event.sessionId !== session.id) {
+        pending = iterator.next()
+        continue
+      }
+      if (event.type === "session.status" && event.status === "running") started = true
+      if (event.type === "model.stream.delta") {
+        received = true
+        process.stdout.write(event.text)
+      }
+      if (event.type === "tool.call.started") {
+        process.stderr.write(`\n[${event.call.label}] ${JSON.stringify(event.call.args)}\n`)
+      }
+      if (event.type === "permission.requested") {
+        await client.answerPermission(event.request.id, {
+          decision: autoApprove ? "allow" : "deny",
+          remember: false,
+        })
+      }
+      if (event.type === "error.raised") process.stderr.write(`\nerror: ${event.message}\n`)
+      if (started && event.type === "session.status" && event.status !== "running") break
+      pending = iterator.next()
+    }
+    controller.abort()
+    if (!received) process.stdout.write("\n(no output)\n")
+    else process.stdout.write("\n")
+  })
+}
+
+async function commandDoctor() {
+  const home = lavocodeHome()
+  const service = await readServiceInfo()
+  console.log(`lavocode     ${VERSION}`)
+  console.log(`home         ${home}`)
+  console.log(`config       ${join(home, "config.json")}`)
+  console.log(`database     ${join(home, "lavocode.db")}`)
+  console.log(`service      ${service ? `${service.url} (reachable)` : "not running"}`)
+  if (service) {
+    await withConnection(process.cwd(), async ({ client }) => {
+      try {
+        const config = await client.getConfig()
+        const models = await client.models()
+        console.log(`gateway      ${config.gatewayURL}`)
+        console.log(`models       ${models.length}`)
+        console.log(`providers    ${Object.keys(config.providers).join(", ")}`)
+      } catch (error) {
+        console.log(`api          error: ${error instanceof Error ? error.message : String(error)}`)
+      }
+    })
+  }
+}
+
+async function commandUpdate() {
+  if (!runningFromBun()) {
+    console.log("Standalone installs update with the installer:")
+    console.log("  curl -fsSL https://lavocode.dev/install | bash")
+    return
+  }
+  console.log("Updating lavocode to the latest version...")
+  const proc = Bun.spawn([process.execPath, "add", "-g", "lavocode@latest"], {
+    stdout: "inherit",
+    stderr: "inherit",
+    stdin: "ignore",
+  })
+  const code = await proc.exited
+  if (code !== 0) process.exitCode = code
+  else console.log("Update complete. Restart your terminal if lavocode is not on PATH.")
+}
+
+async function main() {
+  if (args.includes("--version")) return printVersion()
+  if (args.includes("--help") || args.includes("-h")) return printHelp()
+  const [command, ...rest] = args
+
+  if (command === "serve") return commandServe(rest)
+  if (command === "models") return commandModels()
+  if (command === "connect") return commandConnect(rest)
+  if (command === "run") return commandRun(rest)
+  if (command === "doctor") return commandDoctor()
+  if (command === "update") return commandUpdate()
+
+  const projectPath = resolve(command && !command.startsWith("-") ? command : process.cwd())
+  await withConnection(projectPath, async (connection) => {
+    await launchTuiProcess(connection, projectPath)
+  })
+}
+
+await main()

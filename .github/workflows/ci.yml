@@ -1,0 +1,29 @@
+name: CI
+
+on:
+  push:
+    branches: [main, dev]
+  pull_request:
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.4.5"
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+      - name: Generate typed client
+        run: bun run generate
+      - name: Lint, typecheck, and test
+        run: bun run check
+      - name: Build standalone binaries for this platform
+        run: bun run binaries
+      - name: Upload binary artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: lavocode-linux-x64
+          path: dist/binaries/linux-x64/*
+          if-no-files-found: error

@@ -1,0 +1,325 @@
+import type { Config, StreamChunk, StreamInput, ToolCall } from "@lavocode/schema"
+import { newId } from "@lavocode/schema"
+import { EventBus, PermissionBroker, type SessionStore } from "@lavocode/core"
+import { executeTool, openAIToolDefinitions, toolDefinitions } from "@lavocode/tools"
+import { listModels, streamModel } from "@lavocode/providers"
+import { getAgent, modeSystem } from "./agents.js"
+import { expandMentions, projectContext } from "./project.js"
+
+export type RunInput = {
+  text: string
+  agentId?: string
+  mode?: "build" | "plan"
+  modelId?: string
+}
+
+type CollectedCall = {
+  id: string
+  name: string
+  args: string
+  ended: boolean
+}
+
+export class SessionRunner {
+  private readonly controllers = new Map<string, AbortController>()
+  private readonly lastOutput = new Map<string, string>()
+
+  constructor(
+    private readonly config: Config,
+    private readonly store: SessionStore,
+    private readonly events: EventBus,
+    private readonly permissions: PermissionBroker,
+  ) {}
+
+  setMode(sessionId: string, mode: "build" | "plan") {
+    const session = this.store.getSession(sessionId)
+    if (!session) return
+    this.store.updateSession({ ...session, mode })
+    this.events.publish({ type: "agent.mode.changed", sessionId, mode })
+  }
+
+  interrupt(sessionId: string) {
+    this.controllers.get(sessionId)?.abort()
+    this.permissions.cancelSession(sessionId)
+  }
+
+  async run(sessionId: string, input: RunInput, depth = 0): Promise<string> {
+    const session = this.store.getSession(sessionId)
+    const root = this.store.projectRoot(sessionId)
+    if (!session || !root) throw new Error(`Unknown session: ${sessionId}`)
+    if (input.mode && input.mode !== session.mode) this.setMode(sessionId, input.mode)
+
+    const pending = this.store.pending(sessionId).filter((item) => item.type === "prompt")
+    if (pending.length === 0) {
+      this.store.enqueue(newId("inb"), sessionId, "prompt", input)
+    } else {
+      Object.assign(input, (pending.at(-1)?.payload as RunInput) ?? {})
+    }
+    for (const item of pending) this.store.deliver(item.id)
+
+    const prompt = input.text
+    const userMessageId = newId("msg")
+    const now = Date.now()
+    this.store.addMessage({ id: userMessageId, sessionId, role: "user", parentId: null, createdAt: now })
+    this.store.addPart({
+      id: newId("part"),
+      messageId: userMessageId,
+      type: "text",
+      text: prompt,
+      toolCallId: null,
+      metadata: {},
+      createdAt: now,
+    })
+    if (session.title === "New session") {
+      this.store.updateSession({ ...session, title: prompt.slice(0, 60), status: "running" })
+    } else {
+      this.store.updateSession({ ...session, status: "running" })
+    }
+    this.events.publish({ type: "session.status", sessionId, status: "running" })
+
+    const controller = new AbortController()
+    this.controllers.set(sessionId, controller)
+    let finalText = ""
+    let finalStatus: "idle" | "error" | "interrupted" = "idle"
+
+    try {
+      const agent = getAgent(input.agentId ?? session.agentId)
+      const context = await projectContext(root)
+      const mentions = await expandMentions(root, prompt)
+      this.events.publish({ type: "context.updated", sessionId, text: context.slice(0, 4000) })
+
+      const models = await listModels(this.config)
+      const modelId = input.modelId ?? session.modelId
+      const model = models.find((item) => item.id === modelId) ?? models[0]
+      if (!model) throw new Error("No models available. Connect a provider or start Ollama.")
+
+      const mode = input.mode ?? session.mode
+      const system = [
+        agent.system,
+        modeSystem(mode),
+        context ? `Project context:\n${context}` : "",
+        mentions ? `Mentioned files:\n${mentions}` : "",
+      ]
+        .filter(Boolean)
+        .join("\n\n")
+
+      for (let step = 0; step < this.config.maxSteps; step++) {
+        if (controller.signal.aborted) break
+        const current = this.store.getSession(sessionId) ?? session
+        const stepMode = input.mode ?? current.mode
+        this.events.publish({ type: "status.updated", sessionId, text: "Thinking" })
+        this.events.publish({ type: "model.stream.started", sessionId, modelId: model.id, at: Date.now() })
+
+        const messages = this.modelMessages(sessionId)
+        const tools = toolDefinitions(stepMode, model.tools)
+        const streamInput: StreamInput = {
+          modelId: model.id,
+          system,
+          messages,
+          tools: openAIToolDefinitions(stepMode, model.tools),
+          maxTokens: 8192,
+        }
+        const assistantMessageId = newId("msg")
+        this.store.addMessage({
+          id: assistantMessageId,
+          sessionId,
+          role: "assistant",
+          parentId: userMessageId,
+          createdAt: Date.now(),
+        })
+        const textPartId = newId("part")
+        this.store.addPart({
+          id: textPartId,
+          messageId: assistantMessageId,
+          type: "text",
+          text: "",
+          toolCallId: null,
+          metadata: {},
+          createdAt: Date.now(),
+        })
+
+        const calls = new Map<string, CollectedCall>()
+        let stepText = ""
+        let finish: (StreamChunk & { type: "finish" }) | undefined
+        for await (const chunk of streamModel(streamInput, this.config, controller.signal)) {
+          if (controller.signal.aborted) break
+          if (chunk.type === "text.delta") {
+            stepText += chunk.text
+            this.store.updatePart(textPartId, stepText)
+            this.events.publish({ type: "model.stream.delta", sessionId, text: chunk.text })
+          }
+          if (chunk.type === "tool_call.start") {
+            calls.set(chunk.id, { id: chunk.id, name: chunk.name, args: "", ended: false })
+          }
+          if (chunk.type === "tool_call.delta") {
+            const call = calls.get(chunk.id)
+            if (call) call.args += chunk.argsDelta
+          }
+          if (chunk.type === "tool_call.end") {
+            const call = calls.get(chunk.id)
+            if (call) call.ended = true
+          }
+          if (chunk.type === "error") throw new Error(chunk.message)
+          if (chunk.type === "finish") finish = chunk
+        }
+        finalText = stepText || finalText
+        this.events.publish({ type: "model.stream.finished", sessionId, reason: finish?.reason ?? "stop" })
+
+        for (const call of calls.values()) {
+          this.store.addPart({
+            id: newId("part"),
+            messageId: assistantMessageId,
+            type: "tool_call",
+            text: call.args || "{}",
+            toolCallId: call.id,
+            metadata: { name: call.name },
+            createdAt: Date.now(),
+          })
+        }
+
+        if (!finish || finish.reason !== "tool_calls" || calls.size === 0) break
+
+        const toolMessageId = newId("msg")
+        this.store.addMessage({
+          id: toolMessageId,
+          sessionId,
+          role: "tool",
+          parentId: assistantMessageId,
+          createdAt: Date.now(),
+        })
+        for (const call of calls.values()) {
+          const tool = tools.find((item) => item.id === call.name)
+          if (!tool) {
+            const output = `Unknown tool: ${call.name}`
+            this.recordToolFailure(sessionId, assistantMessageId, "task", "Task", { name: call.name }, output, call.id)
+            this.addToolResult(toolMessageId, call.id, output, false)
+            continue
+          }
+          let args: Record<string, unknown> = {}
+          try {
+            args = JSON.parse(call.args || "{}") as Record<string, unknown>
+          } catch {
+            const output = "Invalid tool arguments"
+            this.recordToolFailure(sessionId, assistantMessageId, tool.id, tool.label, {}, output, call.id)
+            this.addToolResult(toolMessageId, call.id, output, false)
+            continue
+          }
+          this.events.publish({ type: "status.updated", sessionId, text: `Running ${tool.id}` })
+          const execution = await executeTool(tool, args, {
+            config: this.config,
+            store: this.store,
+            permissions: this.permissions,
+            root,
+            sessionId,
+            signal: controller.signal,
+            call: { id: call.id, messageId: assistantMessageId },
+            task: depth < 1 ? (prompt, agentId) => this.subagent(prompt, agentId, root) : undefined,
+          })
+          this.addToolResult(toolMessageId, call.id, execution.result, execution.ok)
+        }
+      }
+    } catch (error) {
+      if (!controller.signal.aborted) {
+        const message = error instanceof Error ? error.message : String(error)
+        finalStatus = "error"
+        this.events.publish({ type: "error.raised", sessionId, message })
+      }
+    } finally {
+      this.controllers.delete(sessionId)
+      const status: "idle" | "error" | "interrupted" = controller.signal.aborted ? "interrupted" : finalStatus
+      const current = this.store.getSession(sessionId)
+      if (current) this.store.updateSession({ ...current, status })
+      this.events.publish({ type: "session.status", sessionId, status })
+      this.lastOutput.set(sessionId, finalText)
+    }
+    return this.lastOutput.get(sessionId) ?? ""
+  }
+
+  private recordToolFailure(
+    sessionId: string,
+    messageId: string,
+    tool: ToolCall["tool"],
+    label: ToolCall["label"],
+    args: Record<string, unknown>,
+    output: string,
+    id: string,
+  ): void {
+    const call: ToolCall = {
+      id,
+      sessionId,
+      messageId,
+      tool,
+      label,
+      args,
+      status: "error",
+      createdAt: Date.now(),
+      finishedAt: null,
+    }
+    this.store.addToolCall(call)
+    this.store.finishToolCall(call.id, "error", output)
+  }
+
+  private addToolResult(messageId: string, callId: string, text: string, ok: boolean) {
+    this.store.addPart({
+      id: newId("part"),
+      messageId,
+      type: "tool_result",
+      text,
+      toolCallId: callId,
+      metadata: { ok },
+      createdAt: Date.now(),
+    })
+  }
+
+  private async subagent(prompt: string, agentId: string, root: string): Promise<string> {
+    const child = this.store.createSession(root, {
+      agentId,
+      mode: "plan",
+      title: `Subagent: ${prompt.slice(0, 40)}`,
+    })
+    return this.run(child.id, { text: prompt, agentId, mode: "plan" }, 1)
+  }
+
+  private modelMessages(sessionId: string): StreamInput["messages"] {
+    const detail = this.store.detail(sessionId)
+    if (!detail) return []
+    const messages: StreamInput["messages"] = []
+    for (const message of detail.messages) {
+      const parts = detail.parts.filter((part) => part.messageId === message.id)
+      if (message.role === "tool") {
+        for (const part of parts.filter((item) => item.type === "tool_result")) {
+          messages.push({
+            role: "tool",
+            content: [
+              { type: "tool_result", id: part.toolCallId ?? "", content: part.text, ok: part.metadata.ok === true },
+            ],
+          })
+        }
+        continue
+      }
+      const content: StreamInput["messages"][number]["content"] = []
+      for (const part of parts) {
+        if (part.type === "text" && part.text) {
+          content.push({ type: "text", text: part.text })
+        } else if (part.type === "tool_call") {
+          content.push({
+            type: "tool_call",
+            id: part.toolCallId ?? "",
+            name: String(part.metadata.name ?? "tool"),
+            args: safeJson(part.text),
+          })
+        }
+      }
+      if (content.length > 0) messages.push({ role: message.role === "assistant" ? "assistant" : "user", content })
+    }
+    return messages.slice(-80)
+  }
+}
+
+function safeJson(text: string): Record<string, unknown> {
+  try {
+    return JSON.parse(text) as Record<string, unknown>
+  } catch {
+    return {}
+  }
+}

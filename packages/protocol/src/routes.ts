@@ -1,0 +1,154 @@
+import { z } from "zod"
+import {
+  Config,
+  Event,
+  Mode,
+  ModelInfo,
+  PermissionAnswer,
+  ProviderId,
+  PromptInput,
+  Session,
+  ToolCall,
+  Message,
+  Part,
+} from "@lavocode/schema"
+
+export const CreateSessionInput = z.object({ projectPath: z.string() })
+export const ModeInput = z.object({ mode: Mode })
+export const AnswerInput = PermissionAnswer.omit({ id: true })
+export const ConnectInput = z.object({
+  provider: ProviderId,
+  apiKey: z.string().optional(),
+  baseURL: z.string().optional(),
+})
+export const SessionDetail = z.object({
+  session: Session,
+  messages: z.array(Message),
+  parts: z.array(Part),
+  toolCalls: z.array(ToolCall),
+})
+export const ContextInput = z.object({ path: z.string() })
+export const FileSearchInput = z.object({ path: z.string(), query: z.string().optional() })
+
+export type RouteDefinition = {
+  method: "GET" | "POST" | "PUT" | "DELETE"
+  path: string
+  summary: string
+  body?: z.ZodType
+  query?: z.ZodType
+  response: z.ZodType
+  stream?: boolean
+}
+
+export const routes = {
+  health: {
+    method: "GET",
+    path: "/health",
+    summary: "Service health",
+    response: z.object({ ok: z.boolean(), version: z.string() }),
+  },
+  configGet: {
+    method: "GET",
+    path: "/config",
+    summary: "Read configuration",
+    response: Config,
+  },
+  configPut: {
+    method: "PUT",
+    path: "/config",
+    summary: "Update configuration",
+    body: Config,
+    response: Config,
+  },
+  sessionCreate: {
+    method: "POST",
+    path: "/session",
+    summary: "Create a session",
+    body: CreateSessionInput,
+    response: Session,
+  },
+  sessionList: {
+    method: "GET",
+    path: "/session",
+    summary: "List sessions",
+    response: z.array(Session),
+  },
+  sessionGet: {
+    method: "GET",
+    path: "/session/:id",
+    summary: "Read a session",
+    response: SessionDetail,
+  },
+  sessionPrompt: {
+    method: "POST",
+    path: "/session/:id/prompt",
+    summary: "Send a prompt",
+    body: PromptInput.omit({ sessionId: true, projectPath: true }),
+    response: Session,
+  },
+  sessionMode: {
+    method: "POST",
+    path: "/session/:id/mode",
+    summary: "Switch agent mode",
+    body: ModeInput,
+    response: Session,
+  },
+  sessionInterrupt: {
+    method: "POST",
+    path: "/session/:id/interrupt",
+    summary: "Interrupt a session",
+    response: z.object({ ok: z.boolean() }),
+  },
+  permissionAnswer: {
+    method: "POST",
+    path: "/permission/:id/answer",
+    summary: "Answer a permission prompt",
+    body: AnswerInput,
+    response: z.object({ ok: z.boolean() }),
+  },
+  modelsList: {
+    method: "GET",
+    path: "/models",
+    summary: "List models",
+    response: z.array(ModelInfo),
+  },
+  connect: {
+    method: "POST",
+    path: "/connect",
+    summary: "Connect a provider",
+    body: ConnectInput,
+    response: Config,
+  },
+  projectContext: {
+    method: "GET",
+    path: "/project/context",
+    summary: "Read AGENTS.md context",
+    query: ContextInput,
+    response: z.object({ text: z.string() }),
+  },
+  fileSearch: {
+    method: "GET",
+    path: "/files",
+    summary: "Search files for @mentions",
+    query: FileSearchInput,
+    response: z.array(z.string()),
+  },
+  events: {
+    method: "GET",
+    path: "/events",
+    summary: "Subscribe to events",
+    response: Event,
+    stream: true,
+  },
+} satisfies Record<string, RouteDefinition>
+
+export type CreateSessionInput = z.infer<typeof CreateSessionInput>
+export type ModeInput = z.infer<typeof ModeInput>
+export type AnswerInput = z.infer<typeof AnswerInput>
+export type ConnectInput = z.infer<typeof ConnectInput>
+export type SessionDetail = z.infer<typeof SessionDetail>
+export type ContextInput = z.infer<typeof ContextInput>
+export type FileSearchInput = z.infer<typeof FileSearchInput>
+
+export type RouteName = keyof typeof routes
+export type Route = (typeof routes)[RouteName]

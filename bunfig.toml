@@ -1,0 +1,7 @@
+[install]
+exact = false
+
+[test]
+coverage = false
+
+preload = ["@opentui/solid/preload"]

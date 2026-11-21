@@ -1,0 +1,109 @@
+import type { StreamChunk, StreamInput } from "@lavocode/schema"
+import { sseLines } from "./sse.js"
+import type { ProviderContext } from "./types.js"
+
+function toMessages(input: StreamInput): unknown[] {
+  const messages: unknown[] = [{ role: "system", content: input.system }]
+  for (const message of input.messages) {
+    if (message.role === "tool") {
+      for (const part of message.content) {
+        if (part.type === "tool_result") {
+          messages.push({ role: "tool", tool_call_id: part.id, content: part.content })
+        }
+      }
+      continue
+    }
+    const text = message.content
+      .filter((part) => part.type === "text")
+      .map((part) => (part.type === "text" ? part.text : ""))
+      .join("")
+    const toolCalls = message.content
+      .filter((part) => part.type === "tool_call")
+      .map((part) =>
+        part.type === "tool_call"
+          ? { id: part.id, type: "function", function: { name: part.name, arguments: JSON.stringify(part.args) } }
+          : null,
+      )
+      .filter(Boolean)
+    const value: Record<string, unknown> = { role: message.role, content: text || null }
+    if (toolCalls.length > 0) value.tool_calls = toolCalls
+    messages.push(value)
+  }
+  return messages
+}
+
+export async function* openAICompatible(ctx: ProviderContext): AsyncGenerator<StreamChunk> {
+  const headers: Record<string, string> = { "content-type": "application/json" }
+  if (ctx.apiKey) headers.authorization = `Bearer ${ctx.apiKey}`
+  const response = await fetch(`${ctx.baseURL.replace(/\/$/, "")}/chat/completions`, {
+    method: "POST",
+    headers,
+    signal: ctx.signal,
+    body: JSON.stringify({
+      model: ctx.model,
+      stream: true,
+      messages: toMessages(ctx.input),
+      tools: ctx.input.tools.map((tool) => ({ type: "function", function: tool })),
+      ...(ctx.input.temperature === undefined ? {} : { temperature: ctx.input.temperature }),
+      ...(ctx.input.maxTokens === undefined ? {} : { max_tokens: ctx.input.maxTokens }),
+    }),
+  })
+  if (!response.ok) {
+    yield { type: "error", message: `${ctx.baseURL} returned ${response.status}: ${await response.text()}` }
+    return
+  }
+
+  const toolArgs = new Map<number, string>()
+  const toolMeta = new Map<number, { id: string; name: string }>()
+  for await (const line of sseLines(response, ctx.signal)) {
+    if (line === "[DONE]") break
+    let payload: {
+      choices?: Array<{
+        delta?: {
+          content?: string
+          reasoning_content?: string
+          tool_calls?: Array<{
+            index: number
+            id?: string
+            function?: { name?: string; arguments?: string }
+          }>
+        }
+        finish_reason?: string | null
+      }>
+    }
+    try {
+      payload = JSON.parse(line)
+    } catch {
+      continue
+    }
+    const choice = payload.choices?.[0]
+    if (!choice) continue
+    if (choice.delta?.content) yield { type: "text.delta", text: choice.delta.content }
+    if (choice.delta?.reasoning_content) yield { type: "reasoning.delta", text: choice.delta.reasoning_content }
+    for (const call of choice.delta?.tool_calls ?? []) {
+      const index = call.index
+      const meta = toolMeta.get(index) ?? { id: call.id ?? `call_${index}`, name: call.function?.name ?? "tool" }
+      if (!toolMeta.has(index)) {
+        toolMeta.set(index, meta)
+        toolArgs.set(index, "")
+        yield { type: "tool_call.start", id: meta.id, name: meta.name }
+      }
+      if (call.function?.arguments) {
+        const delta = call.function.arguments
+        toolArgs.set(index, (toolArgs.get(index) ?? "") + delta)
+        yield { type: "tool_call.delta", id: meta.id, argsDelta: delta }
+      }
+    }
+    if (choice.finish_reason) {
+      for (const [index, meta] of toolMeta) {
+        void index
+        yield { type: "tool_call.end", id: meta.id }
+      }
+      yield {
+        type: "finish",
+        reason:
+          choice.finish_reason === "tool_calls" ? "tool_calls" : choice.finish_reason === "length" ? "length" : "stop",
+      }
+    }
+  }
+}

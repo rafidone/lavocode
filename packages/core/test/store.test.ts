@@ -1,0 +1,118 @@
+import { afterEach, describe, expect, test } from "bun:test"
+import { mkdtemp, rm } from "node:fs/promises"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+import { EventBus } from "../src/session/events.js"
+import { admitPrompt } from "../src/session/inbox.js"
+import { SessionStore } from "../src/session/store.js"
+
+const dirs: string[] = []
+const stores: SessionStore[] = []
+
+afterEach(async () => {
+  for (const store of stores) store.close()
+  stores.length = 0
+  await Promise.all(dirs.map((dir) => rm(dir, { recursive: true, force: true })))
+  dirs.length = 0
+})
+
+async function setup() {
+  const dir = await mkdtemp(join(tmpdir(), "lavocode-store-"))
+  dirs.push(dir)
+  const bus = new EventBus()
+  const store = new SessionStore(join(dir, "test.db"), (event) => bus.publish(event))
+  stores.push(store)
+  return { store, bus }
+}
+
+describe("SessionStore", () => {
+  test("creates and reads sessions with project roots", async () => {
+    const { store } = await setup()
+    const session = store.createSession("/tmp/project", { title: "Build" })
+    expect(store.getSession(session.id)?.title).toBe("Build")
+    expect(store.projectRoot(session.id)).toBe("/tmp/project")
+    expect(store.listSessions()).toHaveLength(1)
+  })
+
+  test("enqueue is idempotent and pending can be delivered", async () => {
+    const { store } = await setup()
+    const session = store.createSession("/tmp/project")
+    const input = {
+      sessionId: session.id,
+      projectPath: "/tmp/project",
+      text: "hello",
+      agentId: "build",
+      idempotencyKey: "idem-1",
+    }
+    const first = admitPrompt(store, input)
+    const second = admitPrompt(store, input)
+    expect(first).toBe(second)
+    expect(store.pending(session.id)).toHaveLength(1)
+    for (const item of store.pending(session.id)) store.deliver(item.id)
+    expect(store.pending(session.id)).toHaveLength(0)
+  })
+
+  test("events support replay after a sequence", async () => {
+    const { store, bus } = await setup()
+    const published: string[] = []
+    bus.subscribe((event) => published.push(event.type))
+    const session = store.createSession("/tmp/project")
+    const baseline = store.events().length
+    store.appendEvent({ type: "status.updated", sessionId: session.id, text: "one" })
+    store.appendEvent({ type: "status.updated", sessionId: session.id, text: "two" })
+    expect(published).toContain("session.created")
+    const all = store.events(session.id, baseline)
+    expect(all).toHaveLength(2)
+    expect(store.events(session.id, baseline + 1).map((event) => event.type)).toEqual(["status.updated"])
+  })
+
+  test("detail returns messages, parts, and tool calls", async () => {
+    const { store } = await setup()
+    const session = store.createSession("/tmp/project")
+    store.addMessage({ id: "msg_1", sessionId: session.id, role: "user", parentId: null, createdAt: 1 })
+    store.addPart({
+      id: "part_1",
+      messageId: "msg_1",
+      type: "text",
+      text: "hello",
+      toolCallId: null,
+      metadata: {},
+      createdAt: 1,
+    })
+    store.addToolCall({
+      id: "call_1",
+      sessionId: session.id,
+      messageId: "msg_1",
+      tool: "read",
+      label: "Read",
+      args: { path: "a.ts" },
+      status: "running",
+      createdAt: 1,
+      finishedAt: null,
+    })
+    const detail = store.detail(session.id)
+    expect(detail?.messages).toHaveLength(1)
+    expect(detail?.parts).toHaveLength(1)
+    expect(detail?.toolCalls).toHaveLength(1)
+  })
+
+  test("tool call events are persisted for replay", async () => {
+    const { store } = await setup()
+    const session = store.createSession("/tmp/project")
+    store.addToolCall({
+      id: "call_1",
+      sessionId: session.id,
+      messageId: "msg_1",
+      tool: "read",
+      label: "Read",
+      args: { path: "a.ts" },
+      status: "running",
+      createdAt: 1,
+      finishedAt: null,
+    })
+    store.finishToolCall("call_1", "completed", "ok")
+    expect(store.events().map((event) => event.type)).toEqual(
+      expect.arrayContaining(["tool.call.started", "tool.call.finished"]),
+    )
+  })
+})

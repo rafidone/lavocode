@@ -1,0 +1,39 @@
+import { describe, expect, test } from "bun:test"
+import { Config, Event, Session, defaultConfig } from "../src/index.js"
+
+describe("schemas", () => {
+  test("config defaults", () => {
+    const config = defaultConfig()
+    expect(config.version).toBe(1)
+    expect(config.defaultModel).toBe("lavocode/free-default")
+    expect(config.theme).toBe("lavocode-mono")
+  })
+
+  test("config rejects unsupported provider", () => {
+    expect(() => Config.parse({ providers: { mystery: {} } })).toThrow()
+  })
+
+  test("event round trip", () => {
+    const event: Event = {
+      type: "status.updated",
+      sessionId: "ses_test",
+      text: "Reading files",
+    }
+    expect(Event.parse(event)).toEqual(event)
+  })
+
+  test("session requires a mode", () => {
+    expect(() =>
+      Session.parse({
+        id: "ses_1",
+        projectId: "prj_1",
+        title: "test",
+        agentId: "build",
+        status: "idle",
+        modelId: "lavocode/free-default",
+        createdAt: 1,
+        updatedAt: 1,
+      }),
+    ).toThrow()
+  })
+})

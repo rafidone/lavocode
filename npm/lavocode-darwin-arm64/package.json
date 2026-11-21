@@ -1,0 +1,19 @@
+{
+  "name": "lavocode-darwin-arm64",
+  "version": "0.0.0-dev",
+  "description": "Standalone Lavocode binary for macOS arm64.",
+  "license": "MIT",
+  "os": [
+    "darwin"
+  ],
+  "cpu": [
+    "arm64"
+  ],
+  "files": [
+    "bin/*"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/rafidone/lavocode.git"
+  }
+}

@@ -1,0 +1,77 @@
+{
+  "$schema": "https://json.schemastore.org/package.json",
+  "name": "lavocode",
+  "version": "0.0.0-dev",
+  "private": true,
+  "type": "module",
+  "packageManager": "bun@1.4.5",
+  "description": "The monochrome terminal AI coding agent.",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/rafidone/lavocode.git"
+  },
+  "workspaces": {
+    "packages": [
+      "packages/*",
+      "services/*"
+    ],
+    "catalog": {
+      "@types/bun": "1.4.3",
+      "@types/node": "24.12.2",
+      "@opentui/core": "0.9.4",
+      "@opentui/core-darwin-arm64": "0.9.4",
+      "@opentui/core-darwin-x64": "0.9.4",
+      "@opentui/core-linux-arm64": "0.9.4",
+      "@opentui/core-linux-arm64-musl": "0.9.4",
+      "@opentui/core-linux-x64": "0.9.4",
+      "@opentui/core-linux-x64-musl": "0.9.4",
+      "@opentui/core-win32-arm64": "0.9.4",
+      "@opentui/core-win32-x64": "0.9.4",
+      "@opentui/solid": "0.9.4",
+      "oxlint": "1.93.0",
+      "prettier": "3.6.2",
+      "solid-js": "1.9.17",
+      "turbo": "2.10.2",
+      "typescript": "5.9.3",
+      "zod": "4.6.7"
+    }
+  },
+  "scripts": {
+    "dev": "bun run --cwd packages/cli src/index.ts",
+    "check:deps": "bun run scripts/check-deps.ts",
+    "lint": "bun run check:deps && oxlint",
+    "typecheck": "turbo run typecheck --concurrency=4",
+    "test": "turbo run test --concurrency=4",
+    "build": "turbo run build --concurrency=4",
+    "check": "bun run lint && bun run typecheck && bun run test",
+    "format": "prettier --write .",
+    "format:check": "prettier --check .",
+    "generate": "bun run scripts/generate-client.ts",
+    "binaries": "bun run scripts/build-binaries.ts",
+    "release": "bun run scripts/release.ts",
+    "link:local": "cd npm/lavocode && npm link"
+  },
+  "devDependencies": {
+    "@types/bun": "catalog:",
+    "@types/node": "catalog:",
+    "@opentui/core-darwin-arm64": "catalog:",
+    "@opentui/core-darwin-x64": "catalog:",
+    "@opentui/core-linux-arm64": "catalog:",
+    "@opentui/core-linux-arm64-musl": "catalog:",
+    "@opentui/core-linux-x64": "catalog:",
+    "@opentui/core-linux-x64-musl": "catalog:",
+    "@opentui/core-win32-arm64": "catalog:",
+    "@opentui/core-win32-x64": "catalog:",
+    "@opentui/solid": "catalog:",
+    "oxlint": "catalog:",
+    "prettier": "catalog:",
+    "turbo": "catalog:",
+    "typescript": "catalog:"
+  },
+  "prettier": {
+    "semi": false,
+    "printWidth": 120,
+    "singleQuote": false
+  }
+}

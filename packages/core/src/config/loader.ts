@@ -1,0 +1,98 @@
+import { Config, type Config as ConfigType, defaultConfig } from "@lavocode/schema"
+import { paths } from "./paths.js"
+
+function interpolate(value: unknown): unknown {
+  if (typeof value === "string") {
+    return value.replace(/\$\{env:([A-Z0-9_]+)\}/g, (_, name: string) => process.env[name] ?? "")
+  }
+  if (Array.isArray(value)) return value.map(interpolate)
+  if (value && typeof value === "object") {
+    const out: Record<string, unknown> = {}
+    for (const [key, item] of Object.entries(value)) out[key] = interpolate(item)
+    return out
+  }
+  return value
+}
+
+function merge(base: Record<string, unknown>, override: Record<string, unknown>): Record<string, unknown> {
+  const out = { ...base }
+  for (const [key, value] of Object.entries(override)) {
+    const existing = out[key]
+    if (
+      value &&
+      typeof value === "object" &&
+      !Array.isArray(value) &&
+      existing &&
+      typeof existing === "object" &&
+      !Array.isArray(existing)
+    ) {
+      out[key] = merge(existing as Record<string, unknown>, value as Record<string, unknown>)
+    } else {
+      out[key] = value
+    }
+  }
+  return out
+}
+
+function stripSecrets(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(stripSecrets)
+  if (value && typeof value === "object") {
+    const out: Record<string, unknown> = {}
+    for (const [key, item] of Object.entries(value)) {
+      if (key === "apiKey") continue
+      out[key] = stripSecrets(item)
+    }
+    return out
+  }
+  return value
+}
+
+const PROJECT_CONFIG_KEYS = new Set(["$schema", "version", "defaultModel", "theme", "maxSteps"])
+
+function sanitizeProjectConfig(value: unknown): Record<string, unknown> {
+  const stripped = stripSecrets(value)
+  if (!stripped || typeof stripped !== "object" || Array.isArray(stripped)) return {}
+  const out: Record<string, unknown> = {}
+  for (const [key, item] of Object.entries(stripped)) {
+    if (PROJECT_CONFIG_KEYS.has(key)) out[key] = item
+  }
+  return out
+}
+
+async function readJson(path: string): Promise<Record<string, unknown> | undefined> {
+  const file = Bun.file(path)
+  if (!(await file.exists())) return undefined
+  return (await file.json()) as Record<string, unknown>
+}
+
+export async function loadConfig(projectRoot?: string): Promise<ConfigType> {
+  await Bun.$`mkdir -p ${paths.home} ${paths.logs} ${paths.checkpoints}`.quiet()
+  let raw: Record<string, unknown> = {}
+  const user = await readJson(paths.config)
+  if (user) raw = merge(raw, user)
+  if (projectRoot) {
+    const project = await readJson(paths.projectConfig(projectRoot))
+    if (project) raw = merge(raw, sanitizeProjectConfig(project))
+  }
+  if (!raw.installId) {
+    raw.installId = crypto.randomUUID()
+    await saveConfig(Config.parse(interpolate(merge(defaultConfig() as unknown as Record<string, unknown>, raw))))
+  }
+  return Config.parse(interpolate(merge(defaultConfig() as unknown as Record<string, unknown>, raw)))
+}
+
+export async function saveConfig(config: ConfigType): Promise<void> {
+  await Bun.$`mkdir -p ${paths.home}`.quiet()
+  const parsed = Config.parse(config)
+  await Bun.write(paths.config, `${JSON.stringify(parsed, null, 2)}\n`, { mode: 0o600 })
+  await Bun.$`chmod 600 ${paths.config}`.quiet()
+}
+
+export async function setProviderKey(provider: string, apiKey: string): Promise<ConfigType> {
+  const config = await loadConfig()
+  const providers = config.providers as Record<string, Record<string, unknown>>
+  providers[provider] = { ...providers[provider], apiKey }
+  config.providers = providers as ConfigType["providers"]
+  await saveConfig(config)
+  return config
+}

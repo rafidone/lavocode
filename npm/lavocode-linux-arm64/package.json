@@ -1,0 +1,19 @@
+{
+  "name": "lavocode-linux-arm64",
+  "version": "0.0.0-dev",
+  "description": "Standalone Lavocode binary for Linux arm64.",
+  "license": "MIT",
+  "os": [
+    "linux"
+  ],
+  "cpu": [
+    "arm64"
+  ],
+  "files": [
+    "bin/*"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/rafidone/lavocode.git"
+  }
+}
