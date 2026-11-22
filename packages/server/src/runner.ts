@@ -171,6 +171,8 @@ export class SessionRunner {
         })
 
         const calls = new Map<string, CollectedCall>()
+        let reasoningPartId: string | undefined
+        let reasoningText = ""
         let stepText = ""
         let finish: (StreamChunk & { type: "finish" }) | undefined
         for await (const chunk of streamModel(streamInput, this.config, controller.signal)) {
@@ -181,6 +183,20 @@ export class SessionRunner {
             this.events.publish({ type: "model.stream.delta", sessionId, text: chunk.text })
           }
           if (chunk.type === "reasoning.delta") {
+            if (!reasoningPartId) {
+              reasoningPartId = newId("part")
+              this.store.addPart({
+                id: reasoningPartId,
+                messageId: assistantMessageId,
+                type: "reasoning",
+                text: "",
+                toolCallId: null,
+                metadata: { phase: "thought", step: step + 1 },
+                createdAt: Date.now(),
+              })
+            }
+            reasoningText += chunk.text
+            this.store.updatePart(reasoningPartId, reasoningText)
             this.events.publish({ type: "reasoning.delta", sessionId, text: chunk.text })
           }
           if (chunk.type === "tool_call.start") {

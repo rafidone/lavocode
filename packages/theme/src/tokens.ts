@@ -16,6 +16,20 @@ export const theme = {
   error: "#e58b84",
   success: "#84cca0",
   warning: "#d8ad68",
+  greeting: "#dce8f5",
+  codeBackground: "#10151c",
+  codeBorder: "#3a4b5c",
+  codeGutter: "#526273",
+  syntaxKeyword: "#b9a6e8",
+  syntaxString: "#9bce8f",
+  syntaxNumber: "#d8ad68",
+  syntaxComment: "#5f6f7e",
+  syntaxFunction: "#7cc7d8",
+  syntaxType: "#f0c987",
+  phaseThinking: "#b9a6e8",
+  phaseThought: "#c0a8e8",
+  phaseExplore: "#7cc7d8",
+  phaseAction: "#84cca0",
 } as const
 
 export type Theme = typeof theme

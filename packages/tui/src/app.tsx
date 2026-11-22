@@ -29,6 +29,7 @@ import { LavocodeClient } from "@lavocode/client"
 import { formatElapsed, nucleusFrame, theme } from "@lavocode/theme"
 
 export type BlockStatus = "running" | "streaming" | "done" | "error"
+export type AgentPhase = "thinking" | "thought" | "explore" | "action"
 
 export type Block = {
   id: string
@@ -45,6 +46,8 @@ export type Block = {
   detail?: string
   callId?: string
   tone?: "error" | "info"
+  phase?: AgentPhase
+  step?: number
 }
 
 export type Option = {
@@ -171,6 +174,219 @@ function blockColor(block: Block): string {
   return theme.success
 }
 
+function phaseTitle(block: Block): string {
+  if (block.title) return block.title
+  if (block.phase === "thinking") return "Thinking"
+  if (block.phase === "explore") return "Explore"
+  if (block.phase === "action") return "Action"
+  return "Thought"
+}
+
+function phaseColor(phase: AgentPhase | undefined): string {
+  if (phase === "thinking") return theme.phaseThinking
+  if (phase === "explore") return theme.phaseExplore
+  if (phase === "action") return theme.phaseAction
+  return theme.phaseThought
+}
+
+function phaseForTool(title: string): AgentPhase {
+  const value = title.toLowerCase()
+  if (/(read|grep|glob|list|search|task|explore|find)/.test(value)) return "explore"
+  if (/(write|edit|patch|bash|shell|apply)/.test(value)) return "action"
+  return "explore"
+}
+
+type StyledSpan = { text: string; color: string }
+type RichSegment = { type: "text"; text: string } | { type: "code"; language: string; code: string }
+
+const CODE_KEYWORDS = new Set([
+  "async",
+  "await",
+  "break",
+  "case",
+  "catch",
+  "class",
+  "const",
+  "continue",
+  "default",
+  "delete",
+  "do",
+  "else",
+  "enum",
+  "export",
+  "extends",
+  "false",
+  "finally",
+  "for",
+  "from",
+  "function",
+  "if",
+  "implements",
+  "import",
+  "in",
+  "instanceof",
+  "interface",
+  "let",
+  "new",
+  "null",
+  "of",
+  "private",
+  "protected",
+  "public",
+  "return",
+  "static",
+  "super",
+  "switch",
+  "this",
+  "throw",
+  "true",
+  "try",
+  "type",
+  "typeof",
+  "undefined",
+  "var",
+  "void",
+  "while",
+  "yield",
+])
+
+const CODE_TOKEN =
+  /(\/\/[^\n]*|#[^\n]*|--[^\n]*|"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|`(?:[^`\\]|\\.)*`|\b\d+(?:\.\d+)?\b|\b[A-Z][A-Za-z0-9_]*\b|\b[a-zA-Z_][a-zA-Z0-9_]*(?=\s*\()|\b[a-zA-Z_][a-zA-Z0-9_]*\b)/g
+
+function highlightLine(line: string): StyledSpan[] {
+  const spans: StyledSpan[] = []
+  let cursor = 0
+  CODE_TOKEN.lastIndex = 0
+  let match: RegExpExecArray | null
+  while ((match = CODE_TOKEN.exec(line))) {
+    if (match.index > cursor) spans.push({ text: line.slice(cursor, match.index), color: theme.text })
+    const value = match[0]
+    let color: string = theme.text
+    if (value.startsWith("//") || value.startsWith("#") || value.startsWith("--")) color = theme.syntaxComment
+    else if (/^["'`]/.test(value)) color = theme.syntaxString
+    else if (/^\d/.test(value)) color = theme.syntaxNumber
+    else if (CODE_KEYWORDS.has(value)) color = theme.syntaxKeyword
+    else if (/^[A-Z]/.test(value)) color = theme.syntaxType
+    else if (/^\s*\(/.test(line.slice(match.index + value.length, match.index + value.length + 4)))
+      color = theme.syntaxFunction
+    spans.push({ text: value, color })
+    cursor = match.index + value.length
+  }
+  if (cursor < line.length) spans.push({ text: line.slice(cursor), color: theme.text })
+  return spans.length > 0 ? spans : [{ text: "", color: theme.text }]
+}
+
+function inlineSpans(line: string, color: string): StyledSpan[] {
+  const spans: StyledSpan[] = []
+  let cursor = 0
+  while (true) {
+    const start = line.indexOf("`", cursor)
+    if (start < 0) {
+      if (cursor < line.length) spans.push({ text: line.slice(cursor), color })
+      break
+    }
+    const end = line.indexOf("`", start + 1)
+    if (end < 0) {
+      if (cursor < line.length) spans.push({ text: line.slice(cursor), color })
+      break
+    }
+    if (start > cursor) spans.push({ text: line.slice(cursor, start), color })
+    spans.push({ text: line.slice(start, end + 1), color: theme.syntaxString })
+    cursor = end + 1
+  }
+  return spans.length > 0 ? spans : [{ text: "", color }]
+}
+
+function looksLikeCode(text: string): boolean {
+  const value = text.trim()
+  return textLines(value).length > 1 || /[{};]|=>|\b(?:const|let|function|import|export)\b/.test(value)
+}
+
+function parseRichText(text: string): RichSegment[] {
+  const segments: RichSegment[] = []
+  let cursor = 0
+  while (true) {
+    const start = text.indexOf("```", cursor)
+    if (start < 0) break
+    const headerEnd = text.indexOf("\n", start)
+    if (headerEnd < 0) break
+    if (start > cursor) segments.push({ type: "text", text: text.slice(cursor, start) })
+    const language = text
+      .slice(start + 3, headerEnd)
+      .trim()
+      .replace(/^\./, "")
+    const end = text.indexOf("```", headerEnd + 1)
+    const code = (end >= 0 ? text.slice(headerEnd + 1, end) : text.slice(headerEnd + 1)).replace(/\n$/, "")
+    segments.push({ type: "code", language: language || "code", code })
+    cursor = end >= 0 ? end + 3 : text.length
+  }
+  if (cursor < text.length) segments.push({ type: "text", text: text.slice(cursor) })
+  return segments.length > 0 ? segments : [{ type: "text", text: "" }]
+}
+
+function CodeCard(props: { language: string; code: string }) {
+  const lines = () => textLines(props.code).slice(0, 40)
+  return (
+    <box
+      flexDirection="column"
+      gap={0}
+      backgroundColor={theme.codeBackground}
+      border
+      borderColor={theme.codeBorder}
+      paddingLeft={1}
+      paddingRight={1}
+    >
+      <box height={1} flexDirection="row" justifyContent="space-between">
+        <text fg={theme.syntaxType}>{props.language}</text>
+        <text fg={theme.codeGutter}>{"─".repeat(12)}</text>
+      </box>
+      <For each={lines()}>
+        {(line, index) => (
+          <box height={1} flexDirection="row" gap={1}>
+            <text fg={theme.codeGutter}>{String(index() + 1).padStart(2, " ")}</text>
+            <box flexDirection="row">
+              <For each={highlightLine(line)}>{(span) => <text fg={span.color}>{span.text}</text>}</For>
+            </box>
+          </box>
+        )}
+      </For>
+    </box>
+  )
+}
+
+function RichText(props: { text: string; color?: string }) {
+  const segments = createMemo(() => parseRichText(props.text))
+  return (
+    <box flexDirection="column" gap={0}>
+      <For each={segments()}>
+        {(segment) =>
+          segment.type === "code" ? (
+            <CodeCard language={segment.language} code={segment.code} />
+          ) : (
+            <For each={textLines(segment.text)}>
+              {(line) =>
+                line.length === 0 ? (
+                  <box height={1} />
+                ) : (
+                  <box height={1} flexDirection="row">
+                    <For each={inlineSpans(line, props.color ?? theme.text)}>
+                      {(span) => (
+                        <text fg={span.color} wrapMode="word">
+                          {span.text}
+                        </text>
+                      )}
+                    </For>
+                  </box>
+                )
+              }
+            </For>
+          )
+        }
+      </For>
+    </box>
+  )
+}
+
 function compactCount(value: number): string {
   if (value < 1000) return String(value)
   return `${(value / 1000).toFixed(1)}K`
@@ -238,7 +454,9 @@ function blocksFromDetail(detail: DetailLike): Block[] {
         blocks.push({
           id: newId("blk"),
           kind: "reasoning",
+          phase: "thought",
           title: "Thought",
+          step: 1,
           text: reasoning,
           status: "done",
           startedAt: parts[0]?.createdAt,
@@ -268,6 +486,7 @@ function blocksFromDetail(detail: DetailLike): Block[] {
           text: part.text || "{}",
           status,
           callId: part.toolCallId ?? undefined,
+          phase: phaseForTool(String(part.metadata.name ?? "tool")),
         }
         byToolCall.set(part.toolCallId ?? "", block)
         blocks.push(block)
@@ -294,7 +513,7 @@ const COMMANDS: Option[] = [
   { label: "Clear conversation", value: "/clear", hint: "", section: "Session" },
   { label: "Rename session", value: "/rename", hint: "ctrl+x r", section: "Session" },
   { label: "Export session", value: "/export", hint: "ctrl+x x", section: "Session" },
-  { label: "Delete session", value: "/delete", hint: "", section: "Session" },
+  { label: "Delete session", value: "/delete", hint: "ctrl+x d", section: "Session" },
   { label: "Project context", value: "/context", hint: "", section: "Session" },
   { label: "Permissions", value: "/permissions", hint: "", section: "Session" },
   { label: "List agents", value: "/agents", hint: "ctrl+x a", section: "Models and agents" },
@@ -317,6 +536,7 @@ Keybindings
   @              Mention file · @general <task>
   / or ctrl+p    Command palette
   ctrl+x m/a/n/l/r/x/b   Models · agents · new · sessions · rename · export · panel
+  ctrl+x d               Close / delete current session
   ctrl+x p/[ /]          Previous / next session
   ctrl+u         Clear prompt
   ctrl+c         Exit`
@@ -366,6 +586,8 @@ export function App(props: AppProps) {
   let startedAt = 0
   let currentAssistantId: string | undefined
   let currentReasoningId: string | undefined
+  let currentPhaseId: string | undefined
+  let stepCount = 0
   let leaderTimer: ReturnType<typeof setTimeout> | undefined
   let reconnectTimer: ReturnType<typeof setTimeout> | undefined
   let eventController: AbortController | undefined
@@ -373,6 +595,12 @@ export function App(props: AppProps) {
   const wide = createMemo(() => dimensions().width >= 110)
   const showSidebar = createMemo(() => wide() && sidebarVisible())
   const sessionIndex = createMemo(() => sessionsCache().findIndex((item) => item.id === sessionId()))
+  const visibleSessions = createMemo(() => {
+    const current = session()
+    const others = sessionsCache().filter((item) => item.id !== current.id)
+    const limit = dimensions().width >= 130 ? 4 : dimensions().width >= 90 ? 2 : 1
+    return [current, ...others].slice(0, limit)
+  })
   const toolTrail = createMemo(() =>
     blocks()
       .filter((block) => block.kind === "tool")
@@ -466,6 +694,46 @@ export function App(props: AppProps) {
       status: tone === "error" ? "error" : "done",
     })
 
+  const finishPhase = () => {
+    if (!currentPhaseId) return
+    updateBlock(currentPhaseId, { status: "done", finishedAt: Date.now() })
+    currentPhaseId = undefined
+  }
+
+  const beginPhase = (phase: AgentPhase, text = "") => {
+    const current = currentPhaseId ? blocks().find((block) => block.id === currentPhaseId) : undefined
+    if (current?.phase === phase) return current.id
+    finishPhase()
+    stepCount += 1
+    const id = newId("blk")
+    appendBlock({
+      id,
+      kind: "reasoning",
+      phase,
+      step: stepCount,
+      title:
+        phase === "thinking" ? "Thinking" : phase === "explore" ? "Explore" : phase === "action" ? "Action" : "Thought",
+      text,
+      status: "running",
+      startedAt: Date.now(),
+    })
+    currentPhaseId = id
+    return id
+  }
+
+  const appendPhase = (phase: AgentPhase, text: string) => {
+    const id = beginPhase(phase)
+    setBlocks((current) => current.map((block) => (block.id === id ? { ...block, text: block.text + text } : block)))
+  }
+
+  const resetRunState = () => {
+    currentAssistantId = undefined
+    currentReasoningId = undefined
+    currentPhaseId = undefined
+    stepCount = 0
+    startedAt = 0
+  }
+
   const refreshSessions = async () => {
     try {
       setSessionsCache(await props.client.listSessions({ projectPath: props.projectPath }))
@@ -483,6 +751,7 @@ export function App(props: AppProps) {
       const detail = await props.client.getSession(id)
       resetSessionView(detail.session, blocksFromDetail(detail))
       setStatus(`Session: ${detail.session.title}`)
+      focusPrompt()
     } catch (error) {
       systemBlock(`Unable to switch session: ${error instanceof Error ? error.message : String(error)}`, "error")
     }
@@ -516,7 +785,11 @@ export function App(props: AppProps) {
     setOptions(nextOptions)
     setOverlayQuery(query)
     setOverlayIndex(0)
-    if (next.kind === "input" || next.kind === "connect" || (next.kind !== "text" && next.kind !== "permission")) {
+    if (
+      next.kind === "input" ||
+      next.kind === "connect" ||
+      (next.kind !== "text" && next.kind !== "permission" && next.kind !== "confirm")
+    ) {
       focusOverlayInput()
     }
   }
@@ -533,6 +806,7 @@ export function App(props: AppProps) {
       updateBlock(currentReasoningId, { status: "done", finishedAt: Date.now() })
       currentReasoningId = undefined
     }
+    finishPhase()
     if (startedAt > 0) setElapsed(Date.now() - startedAt)
     startedAt = 0
     setBusy(false)
@@ -562,10 +836,9 @@ export function App(props: AppProps) {
     setElapsed(0)
     setPromptText("")
     setHistoryIndex(-1)
-    currentAssistantId = undefined
-    currentReasoningId = undefined
-    startedAt = 0
+    resetRunState()
     void refreshSessions()
+    focusPrompt()
   }
 
   const refreshMentions = async (value = promptRef?.plainText ?? "") => {
@@ -752,11 +1025,25 @@ export function App(props: AppProps) {
 
   const deleteCurrentSession = async () => {
     const id = sessionId()
+    const index = sessionIndex()
     closeOverlay()
     try {
       await props.client.deleteSession(id)
-      await newSession()
-      setStatus("Session deleted")
+      const remaining = (await props.client.listSessions({ projectPath: props.projectPath })).filter(
+        (item) => item.id !== id,
+      )
+      setSessionsCache(remaining)
+      if (remaining.length > 0) {
+        const fallback = remaining[Math.min(Math.max(index, 0), remaining.length - 1)]
+        if (fallback) {
+          await switchToSession(fallback.id)
+          setStatus(`Session closed · ${fallback.title}`)
+          return
+        }
+      }
+      const created = await props.client.createSession({ projectPath: props.projectPath })
+      resetSessionView(created)
+      setStatus("Session closed · new session ready")
     } catch (error) {
       systemBlock(`Delete failed: ${error instanceof Error ? error.message : String(error)}`, "error")
     }
@@ -795,8 +1082,7 @@ export function App(props: AppProps) {
       const result = await props.client.clearSession(sessionId())
       if (!result.ok) throw new Error("Session not found")
       setBlocks([])
-      currentAssistantId = undefined
-      currentReasoningId = undefined
+      resetRunState()
       setBusy(false)
       setElapsed(0)
       setStatus("Conversation cleared")
@@ -1075,7 +1361,20 @@ export function App(props: AppProps) {
         session().title,
       )
     } else if (name === "x") void exportConversation()
-    else if (name === "b") setSidebarVisible((current) => !current)
+    else if (name === "d") {
+      openOverlay(
+        {
+          kind: "confirm",
+          title: "Delete session",
+          message: `Delete “${session().title}”? This cannot be undone.`,
+          action: "delete",
+        },
+        [
+          { label: "Delete session", value: "yes", section: "Confirm" },
+          { label: "Cancel", value: "no", section: "Confirm" },
+        ],
+      )
+    } else if (name === "b") setSidebarVisible((current) => !current)
     else if (name === "q") process.exit(0)
   }
 
@@ -1133,8 +1432,7 @@ export function App(props: AppProps) {
         return
       case "session.cleared":
         setBlocks([])
-        currentAssistantId = undefined
-        currentReasoningId = undefined
+        resetRunState()
         setBusy(false)
         setElapsed(0)
         setStatus("Conversation cleared")
@@ -1155,6 +1453,7 @@ export function App(props: AppProps) {
         startedAt ||= event.at
         setModelId(event.modelId)
         setStatus("Thinking")
+        beginPhase("thinking")
         return
       case "model.stream.delta":
         if (!currentAssistantId) {
@@ -1181,13 +1480,17 @@ export function App(props: AppProps) {
         if (currentReasoningId) updateBlock(currentReasoningId, { status: "done", finishedAt: Date.now() })
         currentAssistantId = undefined
         currentReasoningId = undefined
+        finishPhase()
         return
       case "usage.updated":
         if (currentAssistantId) {
           updateBlock(currentAssistantId, { inputTokens: event.inputTokens, outputTokens: event.outputTokens })
         }
         return
-      case "tool.call.started":
+      case "tool.call.started": {
+        const phase = phaseForTool(event.call.label)
+        beginPhase(phase)
+        appendPhase(phase, `${event.call.label}\n`)
         appendBlock({
           id: newId("blk"),
           kind: "tool",
@@ -1196,8 +1499,10 @@ export function App(props: AppProps) {
           status: "running",
           detail: "",
           callId: event.call.id,
+          phase,
         })
         return
+      }
       case "tool.call.finished": {
         const target =
           [...blocks()].reverse().find((block) => block.callId === event.callId) ??
@@ -1228,9 +1533,13 @@ export function App(props: AppProps) {
       case "models.updated":
         setModelsCache(event.models)
         return
-      case "status.updated":
+      case "status.updated": {
         setStatus(event.text)
+        const value = event.text.toLowerCase()
+        if (value.includes("thinking")) beginPhase("thinking")
+        else if (value.startsWith("running ")) beginPhase(phaseForTool(event.text.slice(8)))
         return
+      }
       case "error.raised":
         finishRun("error")
         systemBlock(event.message, "error")
@@ -1240,21 +1549,7 @@ export function App(props: AppProps) {
         // discriminated union is regenerated; handle reasoning defensively.
         const candidate = event as { type?: string; text?: string }
         if (candidate.type === "reasoning.delta") {
-          if (!currentReasoningId) {
-            currentReasoningId = newId("blk")
-            appendBlock({
-              id: currentReasoningId,
-              kind: "reasoning",
-              title: "Thought",
-              text: "",
-              status: "streaming",
-              startedAt: Date.now(),
-            })
-          }
-          const text = candidate.text ?? ""
-          setBlocks((current) =>
-            current.map((block) => (block.id === currentReasoningId ? { ...block, text: block.text + text } : block)),
-          )
+          appendPhase("thought", candidate.text ?? "")
         }
         return
       }
@@ -1269,8 +1564,7 @@ export function App(props: AppProps) {
       setAgentId(detail.session.agentId)
       setModelId(detail.session.modelId)
       setBlocks(blocksFromDetail(detail))
-      currentAssistantId = undefined
-      currentReasoningId = undefined
+      resetRunState()
     } catch {
       // A transient reconnect failure should not disturb the visible transcript.
     }
@@ -1494,12 +1788,32 @@ export function App(props: AppProps) {
 
   const SessionStrip = () => (
     <box height={1} flexDirection="row" gap={1} alignItems="center" paddingLeft={2} paddingRight={1}>
-      <box flexDirection="row" gap={1} onMouseDown={(event: MouseEvent) => event.button === 0 && void openResume(true)}>
-        <text fg={theme.accent}>•</text>
-        <text fg={theme.text}>{session().title}</text>
-      </box>
+      <For each={visibleSessions()}>
+        {(item) => {
+          const active = () => item.id === sessionId()
+          return (
+            <box
+              height={1}
+              flexDirection="row"
+              gap={1}
+              paddingLeft={1}
+              paddingRight={1}
+              backgroundColor={active() ? theme.focusBackground : theme.surface}
+              onMouseDown={(event: MouseEvent) => {
+                if (event.button !== 0) return
+                event.stopPropagation()
+                void switchToSession(item.id)
+              }}
+            >
+              <text fg={active() ? theme.accent : theme.textFaint}>{active() ? "•" : "○"}</text>
+              <text fg={active() ? theme.focusText : theme.textMuted}>{truncate(item.title, 18)}</text>
+            </box>
+          )
+        }}
+      </For>
       <box flexGrow={1} />
       <box
+        height={1}
         flexDirection="row"
         gap={1}
         onMouseDown={(event: MouseEvent) => {
@@ -1510,6 +1824,19 @@ export function App(props: AppProps) {
       >
         <text fg={theme.accent}>+</text>
         <text fg={theme.textMuted}>New session</text>
+      </box>
+      <box
+        height={1}
+        flexDirection="row"
+        gap={1}
+        onMouseDown={(event: MouseEvent) => {
+          if (event.button !== 0) return
+          event.stopPropagation()
+          void runCommand("/delete")
+        }}
+      >
+        <text fg={theme.error}>×</text>
+        <text fg={theme.textFaint}>Close</text>
       </box>
     </box>
   )
@@ -1607,13 +1934,7 @@ export function App(props: AppProps) {
           <box flexDirection="row" gap={1}>
             <text fg={theme.borderStrong}>┃</text>
             <box flexDirection="column" flexGrow={1} paddingLeft={1}>
-              <For each={textLines(block.text)}>
-                {(line) => (
-                  <text fg={theme.text} wrapMode="word">
-                    {line}
-                  </text>
-                )}
-              </For>
+              <RichText text={block.text} color={theme.text} />
             </box>
           </box>
         </box>
@@ -1632,22 +1953,28 @@ export function App(props: AppProps) {
               {(value) => <text fg={theme.textFaint}>{value}</text>}
             </For>
           </box>
-          <For each={one(truncate(block.detail || block.text, 160))}>
-            {(value) => (
-              <text fg={theme.textFaint} wrapMode="word">
-                {value}
-              </text>
-            )}
+          <For each={one((block.detail || block.text).trim())}>
+            {(value) =>
+              looksLikeCode(value) ? (
+                <CodeCard language="text" code={truncate(value, 1200)} />
+              ) : (
+                <text fg={theme.textFaint} wrapMode="word">
+                  {truncate(value, 160)}
+                </text>
+              )
+            }
           </For>
         </box>
       )
     }
     if (block.kind === "reasoning") {
+      const color = phaseColor(block.phase)
       return (
         <box flexDirection="column" gap={0} paddingLeft={4}>
           <box flexDirection="row" gap={1}>
-            <text fg={theme.warning}>+</text>
-            <text fg={theme.warning}>Thought</text>
+            <text fg={color}>{statusMark(block.status)}</text>
+            <text fg={color}>{phaseTitle(block)}</text>
+            <For each={one(block.step)}>{(step) => <text fg={theme.textFaint}>{`step ${step}`}</text>}</For>
             <For
               each={one(
                 block.finishedAt && block.startedAt ? formatElapsed(block.finishedAt - block.startedAt) : undefined,
@@ -1657,38 +1984,37 @@ export function App(props: AppProps) {
             </For>
           </box>
           <For each={textLines(block.text)}>
-            {(line) => (
-              <text fg={theme.textFaint} wrapMode="word">
-                {line}
-              </text>
-            )}
+            {(line) =>
+              line.length === 0 ? (
+                <box height={1} />
+              ) : (
+                <text fg={theme.textFaint} wrapMode="word">
+                  {line}
+                </text>
+              )
+            }
           </For>
         </box>
       )
     }
     if (block.kind === "system") {
+      const color = block.tone === "error" ? theme.error : theme.textMuted
       return (
         <box flexDirection="column" gap={0} paddingLeft={4}>
-          <text fg={block.tone === "error" ? theme.error : theme.textMuted}>{block.title ?? "System"}</text>
-          <For each={textLines(block.text)}>
-            {(line) => (
-              <text fg={block.tone === "error" ? theme.error : theme.textMuted} wrapMode="word">
-                {line}
-              </text>
-            )}
-          </For>
+          <text fg={color}>{block.title ?? "System"}</text>
+          <RichText text={block.text} color={color} />
         </box>
       )
     }
     return (
       <box flexDirection="column" gap={0} paddingLeft={4}>
-        <For each={textLines(block.text)}>
-          {(line) => (
-            <text fg={theme.text} wrapMode="word">
-              {line}
-            </text>
-          )}
-        </For>
+        <box height={1} flexDirection="row" gap={1} alignItems="center">
+          <text fg={theme.accent}>◆</text>
+          <text fg={theme.greeting}>{block.title ?? "Lavocode"}</text>
+          <box flexGrow={1} />
+          <text fg={theme.textFaint}>{labelMode(mode())}</text>
+        </box>
+        <RichText text={block.text} color={theme.text} />
         <box flexDirection="row" gap={1} alignItems="center">
           <text fg={blockColor(block)}>{statusMark(block.status)}</text>
           <text fg={theme.textMuted}>{meta()}</text>
@@ -1714,7 +2040,11 @@ export function App(props: AppProps) {
             <box flexDirection="column" alignItems="center">
               <For each={WORDMARK}>{(line) => <text fg={theme.text}>{line}</text>}</For>
             </box>
-            <box height={3} />
+            <box height={1} />
+            <box height={1} flexDirection="row" justifyContent="center">
+              <text fg={theme.greeting}>Build with agents, stay in flow</text>
+            </box>
+            <box height={1} />
             <box width="100%" flexShrink={0} flexDirection="row" justifyContent="center">
               <For each={one(overlay() ? undefined : true)}>{() => <Composer welcome />}</For>
             </box>
@@ -1768,7 +2098,7 @@ export function App(props: AppProps) {
                     <text fg={theme.text}>{`${contextTokens().toLocaleString()} tokens`}</text>
                     <text fg={theme.textFaint}>{`${contextPercent()}% used`}</text>
                     <box height={1} />
-                    <text fg={theme.text}>Getting started</text>
+                    <text fg={theme.greeting}>Getting started</text>
                     <text fg={theme.textMuted} wrapMode="word">
                       Lavocode includes free models so you can start immediately.
                     </text>
@@ -1777,7 +2107,7 @@ export function App(props: AppProps) {
                     </text>
                     <text fg={theme.textMuted}>Connect provider /connect</text>
                     <box height={1} />
-                    <text fg={theme.text}>Session</text>
+                    <text fg={theme.accent}>Session</text>
                     <text fg={theme.textMuted}>{`agent  ${agentId()}`}</text>
                     <text fg={theme.textMuted}>{`model  ${modelName(modelId())}`}</text>
                     <text fg={theme.textMuted}>{`mode   ${labelMode(mode())}`}</text>
@@ -1788,7 +2118,7 @@ export function App(props: AppProps) {
                           <text fg={theme.text}>Tools</text>
                           <For each={toolTrail()}>
                             {(tool) => (
-                              <text fg={tool.status === "error" ? theme.error : theme.textMuted}>
+                              <text fg={tool.status === "error" ? theme.error : phaseColor(tool.phase ?? "explore")}>
                                 {`${statusMark(tool.status)} ${tool.title ?? "tool"}`}
                               </text>
                             )}

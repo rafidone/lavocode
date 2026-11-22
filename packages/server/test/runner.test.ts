@@ -190,6 +190,13 @@ describe("SessionRunner", () => {
 
     expect(events).toContainEqual({ type: "reasoning.delta", sessionId: session.id, text: "thinking" })
     expect(events).toContainEqual({ type: "model.stream.delta", sessionId: session.id, text: "Done" })
+    expect(store.detail(session.id)?.parts).toContainEqual(
+      expect.objectContaining({
+        type: "reasoning",
+        text: "thinking",
+        metadata: { phase: "thought", step: 1 },
+      }),
+    )
     expect(store.getSession(session.id)?.status).toBe("idle")
   })
 })

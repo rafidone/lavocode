@@ -8,7 +8,7 @@ import {
   type PermissionRequest,
   type Session,
 } from "@lavocode/schema"
-import { App, type AppInitialState, type TuiClient } from "../src/app.js"
+import { App, type AppInitialState, type Block, type TuiClient } from "../src/app.js"
 
 const session: Session = {
   id: "session-smoke",
@@ -29,6 +29,14 @@ const permission: PermissionRequest = {
   pattern: "npm install",
   reason: "Install dependencies",
   createdAt: 1,
+}
+
+const secondSession: Session = {
+  ...session,
+  id: "session-second",
+  title: "Second session",
+  createdAt: 2,
+  updatedAt: 2,
 }
 
 async function* events(): AsyncGenerator<Event> {}
@@ -140,17 +148,29 @@ const client: TuiClient = {
   context,
 }
 
-async function renderState(initial: AppInitialState, width = 100): Promise<string> {
+async function renderSetup(initial: AppInitialState, width = 100, height = 30, testClient: TuiClient = client) {
   const setup = await testRender(
-    () => <App client={client} session={session} projectPath="/workspace" initial={initial} />,
-    { width, height: 30 },
+    () => <App client={testClient} session={session} projectPath="/workspace" initial={initial} />,
+    { width, height, useMouse: true },
   )
+  await setup.flush()
+  return setup
+}
+
+async function renderState(initial: AppInitialState, width = 100): Promise<string> {
+  const setup = await renderSetup(initial, width)
   try {
-    await setup.flush()
     return setup.captureCharFrame()
   } finally {
     await setup.dispose()
   }
+}
+
+function columnOf(frame: string, needle: string, row = 0): number {
+  const line = frame.split("\n")[row] ?? ""
+  const column = line.indexOf(needle)
+  if (column < 0) throw new Error(`Expected "${needle}" on row ${row}`)
+  return column
 }
 
 describe("App render smoke", () => {
@@ -279,4 +299,140 @@ describe("App render smoke", () => {
     expect(frame).toContain("Smoke test")
     expect(frame).toContain("Context")
   })
+
+  test("renders fenced code in a styled card with distinct syntax colors", async () => {
+    const setup = await renderSetup(
+      {
+        status: "Ready",
+        blocks: [
+          {
+            id: "assistant-code",
+            kind: "assistant",
+            title: "Lavocode",
+            text: 'Here is a helper:\n```ts\nconst label: Config = "lavocode"\n// review\nconsole.log(label)\n```',
+            status: "done",
+            startedAt: 1,
+            finishedAt: 2,
+          },
+        ],
+      },
+      120,
+      42,
+    )
+    try {
+      const frame = setup.captureCharFrame()
+      for (const text of ["Here is a helper", "ts", "const", "Config", "lavocode", "// review", "console.log", "─"]) {
+        expect(frame, `code card should render ${text}`).toContain(text)
+      }
+
+      const spans = setup.captureSpans().lines.flatMap((line) => line.spans)
+      const spanFor = (needle: string) => {
+        const span = spans.find((item) => item.text.includes(needle))
+        if (!span) throw new Error(`No span contains ${needle}`)
+        return span
+      }
+      const colors = ["const", "Config", "lavocode", "// review", "log"].map((needle) => spanFor(needle).fg.toString())
+      expect(new Set(colors).size).toBe(colors.length)
+      expect(spanFor("const").bg.toString()).not.toBe(spanFor("Here").bg.toString())
+    } finally {
+      await setup.dispose()
+    }
+  }, 30_000)
+
+  test("renders structured thinking, thought, and explore phases with step numbers", async () => {
+    const phaseBlocks: Block[] = [
+      { id: "phase-1", kind: "reasoning", phase: "thinking", step: 1, title: "Thinking", status: "done", text: "" },
+      {
+        id: "phase-2",
+        kind: "reasoning",
+        phase: "thought",
+        step: 2,
+        title: "Thought",
+        status: "done",
+        text: "Check the token palette before editing",
+      },
+      {
+        id: "phase-3",
+        kind: "reasoning",
+        phase: "explore",
+        step: 3,
+        title: "Explore",
+        status: "running",
+        text: "packages/theme/src/tokens.ts",
+      },
+    ]
+    const setup = await renderSetup({ status: "Working", busy: true, blocks: phaseBlocks }, 120, 42)
+    try {
+      const frame = setup.captureCharFrame()
+      for (const text of [
+        "Thinking",
+        "step 1",
+        "Thought",
+        "step 2",
+        "Check the token palette before editing",
+        "Explore",
+        "step 3",
+        "packages/theme/src/tokens.ts",
+      ]) {
+        expect(frame, `phase view should render ${text}`).toContain(text)
+      }
+      const spans = setup.captureSpans().lines.flatMap((line) => line.spans)
+      const colorOf = (needle: string) => {
+        const span = spans.find((item) => item.text.trim() === needle)
+        if (!span) throw new Error(`No exact span for ${needle}`)
+        return span.fg.toString()
+      }
+      expect(new Set([colorOf("Thinking"), colorOf("Thought"), colorOf("Explore")]).size).toBe(3)
+    } finally {
+      await setup.dispose()
+    }
+  }, 30_000)
+
+  test("renders mouse controls for creating and closing sessions", async () => {
+    let createCalls = 0
+    const createdSession: Session = { ...secondSession, title: "Created session" }
+    const createClient: TuiClient = {
+      ...client,
+      createSession: async () => {
+        createCalls++
+        return createdSession
+      },
+    }
+    const seed = [{ id: "user-seed", kind: "user" as const, title: "You", text: "hello" }]
+    const createSetup = await renderSetup({ status: "Ready", blocks: seed }, 150, 42, createClient)
+    try {
+      const frame = createSetup.captureCharFrame()
+      expect(frame).toContain("+ New session")
+      expect(frame).toContain("× Close")
+      await createSetup.mockMouse.click(columnOf(frame, "+"), 0)
+      await createSetup.flush()
+      expect(createCalls).toBe(1)
+    } finally {
+      await createSetup.dispose()
+    }
+
+    let deleteCalls = 0
+    let promptCalls = 0
+    const closeClient: TuiClient = {
+      ...client,
+      deleteSession: async () => {
+        deleteCalls++
+        return { ok: true }
+      },
+      prompt: async () => {
+        promptCalls++
+        return session
+      },
+    }
+    const closeSetup = await renderSetup({ status: "Ready", blocks: seed }, 150, 42, closeClient)
+    try {
+      const frame = closeSetup.captureCharFrame()
+      await closeSetup.mockMouse.click(columnOf(frame, "×"), 0)
+      await closeSetup.flush()
+      expect(deleteCalls).toBe(0)
+      expect(promptCalls).toBe(0)
+    } finally {
+      await closeSetup.dispose()
+    }
+  }, 30_000)
 })
