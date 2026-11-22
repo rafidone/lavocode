@@ -537,6 +537,7 @@ Keybindings
   / or ctrl+p    Command palette
   ctrl+x m/a/n/l/r/x/b   Models · agents · new · sessions · rename · export · panel
   ctrl+x d               Close / delete current session
+  ctrl+d                 Delete selected session in /Switch session
   ctrl+x p/[ /]          Previous / next session
   ctrl+u         Clear prompt
   ctrl+c         Exit`
@@ -1023,30 +1024,52 @@ export function App(props: AppProps) {
     }
   }
 
-  const deleteCurrentSession = async () => {
-    const id = sessionId()
+  const closeSessionById = async (id: string, closeCurrentOverlay = false): Promise<boolean> => {
+    if (!id) return false
+    const wasCurrent = id === sessionId()
     const index = sessionIndex()
-    closeOverlay()
+    if (closeCurrentOverlay) closeOverlay()
     try {
       await props.client.deleteSession(id)
       const remaining = (await props.client.listSessions({ projectPath: props.projectPath })).filter(
         (item) => item.id !== id,
       )
       setSessionsCache(remaining)
+      if (!wasCurrent) {
+        setStatus("Session closed")
+        return true
+      }
       if (remaining.length > 0) {
         const fallback = remaining[Math.min(Math.max(index, 0), remaining.length - 1)]
         if (fallback) {
           await switchToSession(fallback.id)
           setStatus(`Session closed · ${fallback.title}`)
-          return
+          return true
         }
       }
       const created = await props.client.createSession({ projectPath: props.projectPath })
       resetSessionView(created)
       setStatus("Session closed · new session ready")
+      return true
     } catch (error) {
       systemBlock(`Delete failed: ${error instanceof Error ? error.message : String(error)}`, "error")
+      return false
     }
+  }
+
+  const deleteCurrentSession = async () => {
+    await closeSessionById(sessionId(), true)
+  }
+
+  const deleteSessionFromSwitcher = async (id: string) => {
+    const wasCurrent = id === sessionId()
+    const deleted = await closeSessionById(id)
+    if (!deleted) return
+    if (wasCurrent) {
+      closeOverlay()
+      return
+    }
+    await openResume(sessionScopeAll())
   }
 
   const connectProvider = async (input: string) => {
@@ -1755,6 +1778,7 @@ export function App(props: AppProps) {
     if (current.kind === "permission") return 16
     if (current.kind === "connect" || current.kind === "input") return 12
     if (current.kind === "confirm") return 11
+    if (current.kind === "resume") return Math.max(12, Math.min(20, 10 + filteredOptions().length * 2))
     return Math.max(10, Math.min(18, 8 + filteredOptions().length * 2))
   }
 
@@ -1807,6 +1831,16 @@ export function App(props: AppProps) {
             >
               <text fg={active() ? theme.accent : theme.textFaint}>{active() ? "•" : "○"}</text>
               <text fg={active() ? theme.focusText : theme.textMuted}>{truncate(item.title, 18)}</text>
+              <box
+                height={1}
+                onMouseDown={(event: MouseEvent) => {
+                  if (event.button !== 0) return
+                  event.stopPropagation()
+                  void closeSessionById(item.id)
+                }}
+              >
+                <text fg={theme.error}>×</text>
+              </box>
             </box>
           )
         }}
@@ -1824,19 +1858,6 @@ export function App(props: AppProps) {
       >
         <text fg={theme.accent}>+</text>
         <text fg={theme.textMuted}>New session</text>
-      </box>
-      <box
-        height={1}
-        flexDirection="row"
-        gap={1}
-        onMouseDown={(event: MouseEvent) => {
-          if (event.button !== 0) return
-          event.stopPropagation()
-          void runCommand("/delete")
-        }}
-      >
-        <text fg={theme.error}>×</text>
-        <text fg={theme.textFaint}>Close</text>
       </box>
     </box>
   )
@@ -2011,8 +2032,6 @@ export function App(props: AppProps) {
         <box height={1} flexDirection="row" gap={1} alignItems="center">
           <text fg={theme.accent}>◆</text>
           <text fg={theme.greeting}>{block.title ?? "Lavocode"}</text>
-          <box flexGrow={1} />
-          <text fg={theme.textFaint}>{labelMode(mode())}</text>
         </box>
         <RichText text={block.text} color={theme.text} />
         <box flexDirection="row" gap={1} alignItems="center">
@@ -2287,6 +2306,12 @@ export function App(props: AppProps) {
                             void openResume(!sessionScopeAll())
                             return
                           }
+                          if (current.kind === "resume" && key.ctrl && key.name === "d") {
+                            key.preventDefault()
+                            const option = filteredOptions()[overlayIndex()]
+                            if (option?.value) void deleteSessionFromSwitcher(option.value)
+                            return
+                          }
                           if (key.name === "down") {
                             key.preventDefault()
                             setOverlayIndex((index) => (index + 1) % Math.max(filteredOptions().length, 1))
@@ -2335,7 +2360,9 @@ export function App(props: AppProps) {
                   </For>
 
                   <For each={one(current.kind === "resume" ? true : undefined)}>
-                    {() => <text fg={theme.textFaint}>ctrl+a all projects · enter open · esc close</text>}
+                    {() => (
+                      <text fg={theme.textFaint}>ctrl+a all projects · enter open · ctrl+d delete · esc close</text>
+                    )}
                   </For>
                 </box>
               )}

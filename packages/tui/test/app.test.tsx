@@ -339,6 +339,29 @@ describe("App render smoke", () => {
     }
   }, 30_000)
 
+  test("does not repeat the mode label on assistant entries", async () => {
+    const frame = await renderState(
+      {
+        status: "Ready",
+        blocks: [
+          {
+            id: "assistant-1",
+            kind: "assistant",
+            title: "Lavocode",
+            text: "Hello",
+            status: "done",
+            startedAt: 1,
+            finishedAt: 2,
+          },
+        ],
+      },
+      100,
+    )
+    const header = frame.split("\n").find((line) => line.includes("◆ Lavocode"))
+    expect(header).toBeDefined()
+    expect(header).not.toContain("Build")
+  })
+
   test("renders structured thinking, thought, and explore phases with step numbers", async () => {
     const phaseBlocks: Block[] = [
       { id: "phase-1", kind: "reasoning", phase: "thinking", step: 1, title: "Thinking", status: "done", text: "" },
@@ -388,51 +411,94 @@ describe("App render smoke", () => {
     }
   }, 30_000)
 
-  test("renders mouse controls for creating and closing sessions", async () => {
+  test("renders a single top-right new-session control", async () => {
     let createCalls = 0
-    const createdSession: Session = { ...secondSession, title: "Created session" }
     const createClient: TuiClient = {
       ...client,
       createSession: async () => {
         createCalls++
-        return createdSession
+        return secondSession
       },
     }
     const seed = [{ id: "user-seed", kind: "user" as const, title: "You", text: "hello" }]
-    const createSetup = await renderSetup({ status: "Ready", blocks: seed }, 150, 42, createClient)
+    const setup = await renderSetup({ status: "Ready", blocks: seed }, 150, 42, createClient)
     try {
-      const frame = createSetup.captureCharFrame()
+      const frame = setup.captureCharFrame()
       expect(frame).toContain("+ New session")
-      expect(frame).toContain("× Close")
-      await createSetup.mockMouse.click(columnOf(frame, "+"), 0)
-      await createSetup.flush()
+      expect(frame.split("\n")[0]).not.toContain("Close")
+      await setup.mockMouse.click(columnOf(frame, "+"), 0)
+      await setup.flush()
       expect(createCalls).toBe(1)
     } finally {
-      await createSetup.dispose()
+      await setup.dispose()
     }
+  }, 30_000)
 
-    let deleteCalls = 0
-    let promptCalls = 0
-    const closeClient: TuiClient = {
+  test("closes a session from its tab × with a fallback session", async () => {
+    let deletedId = ""
+    let openedId = ""
+    const tabClient: TuiClient = {
       ...client,
-      deleteSession: async () => {
-        deleteCalls++
+      deleteSession: async (id) => {
+        deletedId = id
         return { ok: true }
       },
-      prompt: async () => {
-        promptCalls++
-        return session
+      listSessions: async () => [secondSession],
+      getSession: async (id) => {
+        openedId = id
+        return { session: secondSession, messages: [], parts: [], toolCalls: [] }
       },
     }
-    const closeSetup = await renderSetup({ status: "Ready", blocks: seed }, 150, 42, closeClient)
+    const seed = [{ id: "user-seed", kind: "user" as const, title: "You", text: "hello" }]
+    const setup = await renderSetup({ status: "Ready", blocks: seed }, 150, 42, tabClient)
     try {
-      const frame = closeSetup.captureCharFrame()
-      await closeSetup.mockMouse.click(columnOf(frame, "×"), 0)
-      await closeSetup.flush()
-      expect(deleteCalls).toBe(0)
-      expect(promptCalls).toBe(0)
+      const frame = setup.captureCharFrame()
+      expect(frame.split("\n")[0]).toContain("×")
+      await setup.mockMouse.click(columnOf(frame, "×"), 0)
+      await Bun.sleep(20)
+      await setup.flush()
+      expect(deletedId).toBe(session.id)
+      expect(openedId).toBe(secondSession.id)
     } finally {
-      await closeSetup.dispose()
+      await setup.dispose()
+    }
+  }, 30_000)
+
+  test("deletes the selected session from the switch-session overlay", async () => {
+    let deletedId = ""
+    const switchDeleteClient: TuiClient = {
+      ...client,
+      listSessions: async () => [session, secondSession],
+      deleteSession: async (id) => {
+        deletedId = id
+        return { ok: true }
+      },
+    }
+    const seed = [{ id: "user-seed", kind: "user" as const, title: "You", text: "hello" }]
+    const setup = await renderSetup(
+      {
+        status: "Ready",
+        blocks: seed,
+        overlay: { kind: "resume" },
+        options: [
+          { label: session.title, value: session.id, section: "This project" },
+          { label: secondSession.title, value: secondSession.id, section: "This project" },
+        ],
+      },
+      150,
+      42,
+      switchDeleteClient,
+    )
+    try {
+      const frame = setup.captureCharFrame()
+      expect(frame).toContain("ctrl+d delete")
+      setup.mockInput.pressArrow("down")
+      setup.mockInput.pressKey("d", { ctrl: true })
+      await Bun.sleep(20)
+      await setup.flush()
+      expect(deletedId).toBe(secondSession.id)
+    } finally {
+      await setup.dispose()
     }
   }, 30_000)
 })
