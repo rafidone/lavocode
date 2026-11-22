@@ -159,7 +159,7 @@ describe("App render smoke", () => {
       {
         name: "welcome",
         initial: {},
-        expected: ["Smoke test", "+ New session", "lavocode 0.0.0-dev", "Ask anything…", "ctrl+p commands"],
+        expected: ["Ask anything…", "shift+tab agents", "ctrl+p commands", "0.0.0-dev"],
       },
       {
         name: "running",
@@ -224,6 +224,15 @@ describe("App render smoke", () => {
       }
     }
   }, 30_000)
+
+  test("keeps the welcome screen centered and free of session-strip clutter", async () => {
+    const frame = await renderState({})
+    expect(frame).not.toContain("+ New session")
+    expect(frame).not.toContain("Smoke test")
+    expect(frame).not.toContain("█....")
+    expect(frame).not.toContain("▄")
+    expect(frame).toContain("shift+tab agents")
+  })
 
   test("keeps bracketed and raw multi-line pastes as one prompt", async () => {
     const pasted = Array.from(

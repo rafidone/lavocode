@@ -150,6 +150,11 @@ function truncate(text: string, max: number): string {
   return flat.length > max ? `${flat.slice(0, max - 1)}…` : flat
 }
 
+function truncateLeft(text: string, max: number): string {
+  const flat = text.replaceAll("\n", " ").trim()
+  return flat.length > max ? `…${flat.slice(-(max - 1))}` : flat
+}
+
 function statusMark(status: BlockStatus | undefined): string {
   if (status === "running" || status === "streaming") return "•"
   if (status === "error") return "✗"
@@ -185,9 +190,9 @@ function throughput(block: Block): string | undefined {
 // A clean, custom monochrome wordmark. Each glyph is 5x3 with a one-column
 // gap, so the header keeps OpenCode's proportions without reusing its logo.
 const WORDMARK = [
-  "█.... .███. █...█ █████ .████ █████ ████. █████",
-  "█.... █...█ █...█ █...█ █.... █...█ █...█ █....",
-  "█████ █...█ .███. █████ .████ █████ ████. █████",
+  "█      ███  █   █ █████  ████ █████ ████  █████",
+  "█     █   █ █   █ █   █ █     █   █ █   █ █    ",
+  "█████ █   █  ███  █████  ████ █████ ████  █████",
 ]
 
 function formatSessionDate(session: Session): string {
@@ -404,6 +409,7 @@ export function App(props: AppProps) {
     }
     return sections
   })
+  const isWelcome = () => blocks().length === 0 && !busy()
   const cardWidth = createMemo(() => Math.max(40, Math.min(144, dimensions().width - 10)))
   const promptHeight = createMemo(() => {
     const width = Math.max(40, cardWidth() - 8)
@@ -413,9 +419,15 @@ export function App(props: AppProps) {
     )
     return Math.max(2, Math.min(8, lines))
   })
-  const cardLeft = () => 2
-  const cardTop = createMemo(() => Math.max(1, dimensions().height - (promptHeight() + 7)))
-  const overlayWidth = cardWidth
+  const welcomeCardWidth = createMemo(() => Math.min(75, Math.max(40, dimensions().width - 10)))
+  const welcomeCardLeft = createMemo(() => Math.max(1, Math.round((dimensions().width - welcomeCardWidth()) / 2) + 1))
+  const welcomeTopSpacer = createMemo(() => Math.max(1, Math.floor(dimensions().height / 2) - 5))
+  const composerPromptHeight = () => (isWelcome() ? 1 : promptHeight())
+  const cardLeft = () => (isWelcome() ? welcomeCardLeft() : 2)
+  const cardTop = createMemo(() =>
+    isWelcome() ? welcomeTopSpacer() + 7 : Math.max(1, dimensions().height - (promptHeight() + 7)),
+  )
+  const overlayWidth = () => (isWelcome() ? welcomeCardWidth() : cardWidth())
   const overlayLeft = cardLeft
   const overlayTop = () => Math.max(1, Math.min(cardTop(), dimensions().height - overlayHeight() - 1))
 
@@ -1502,64 +1514,79 @@ export function App(props: AppProps) {
     </box>
   )
 
-  const Composer = () => (
-    <box width={cardWidth()} height={promptHeight() + 5} flexShrink={0} flexDirection="column">
-      <box height={1} flexDirection="row">
-        <text fg={theme.borderStrong}>┃</text>
+  const Composer = (composerProps: { welcome?: boolean }) => {
+    const width = () => (composerProps.welcome ? welcomeCardWidth() : cardWidth())
+    const inputHeight = () => (composerProps.welcome ? 1 : promptHeight())
+    const welcomeHint = "shift+tab agents  ctrl+p commands"
+    const welcomePath = () => truncateLeft(props.projectPath, Math.max(12, welcomeCardWidth() - welcomeHint.length - 4))
+    return (
+      <box width={width()} height={inputHeight() + 5} flexShrink={0} flexDirection="column">
+        <box height={1} flexDirection="row">
+          <text fg={theme.borderStrong}>┃</text>
+        </box>
+        <box flexDirection="row" gap={2}>
+          <text fg={theme.borderStrong}>┃</text>
+          <textarea
+            ref={(element) => {
+              promptRef = element ?? undefined
+            }}
+            flexGrow={1}
+            focused={!overlay()}
+            height={inputHeight()}
+            wrapMode="word"
+            placeholder={'Ask anything… "Fix broken tests"'}
+            placeholderColor={theme.textFaint}
+            textColor={theme.text}
+            backgroundColor={theme.background}
+            focusedBackgroundColor={theme.background}
+            focusedTextColor={theme.text}
+            keyBindings={PROMPT_KEY_BINDINGS}
+            onSubmit={() => void submitPrompt()}
+            onPaste={(_event: PasteEvent) => {
+              lastPasteAt = Date.now()
+            }}
+            onContentChange={(value) => {
+              const text = typeof value === "string" ? value : (promptRef?.plainText ?? "")
+              const fromPaste = Date.now() - lastPasteAt < 1000
+              if (fromPaste) lastPasteAt = 0
+              setPromptText(text)
+              if (fromPaste) setMentions([])
+              else queueMicrotask(() => void refreshMentions(text))
+            }}
+          />
+        </box>
+        <box height={1} flexDirection="row">
+          <text fg={theme.borderStrong}>┃</text>
+        </box>
+        <box height={1} flexDirection="row" gap={1} alignItems="center">
+          <text fg={theme.borderStrong}>┃</text>
+          <text fg={theme.accent}>{composerProps.welcome ? ` ${labelMode(mode())}` : labelMode(mode())}</text>
+          <text fg={theme.textFaint}>·</text>
+          <text fg={theme.textMuted}>{modelName(modelId())}</text>
+          <For each={one(promptText().startsWith("!") ? true : undefined)}>
+            {() => <text fg={theme.textFaint}>· shell</text>}
+          </For>
+        </box>
+        <box flexDirection="row">
+          <text fg={theme.borderStrong}>╹</text>
+          <text fg={theme.border}>{"▀".repeat(Math.max(8, width() - 2))}</text>
+        </box>
+        <box height={1} flexDirection="row" justifyContent="space-between">
+          <text fg={theme.textFaint}>{composerProps.welcome ? welcomePath() : props.projectPath}</text>
+          <For each={one(composerProps.welcome ? true : undefined)}>
+            {() => <text fg={theme.textFaint}>{welcomeHint}</text>}
+          </For>
+          <For each={one(composerProps.welcome ? undefined : true)}>
+            {() => (
+              <text
+                fg={theme.textFaint}
+              >{`${compactCount(contextTokens())} (${contextPercent()}%) · ctrl+p commands`}</text>
+            )}
+          </For>
+        </box>
       </box>
-      <box flexDirection="row" gap={2}>
-        <text fg={theme.borderStrong}>┃</text>
-        <textarea
-          ref={(element) => {
-            promptRef = element ?? undefined
-          }}
-          flexGrow={1}
-          focused={!overlay()}
-          height={promptHeight()}
-          wrapMode="word"
-          placeholder={'Ask anything… "Fix broken tests"'}
-          placeholderColor={theme.textFaint}
-          textColor={theme.text}
-          backgroundColor={theme.background}
-          focusedBackgroundColor={theme.background}
-          focusedTextColor={theme.text}
-          keyBindings={PROMPT_KEY_BINDINGS}
-          onSubmit={() => void submitPrompt()}
-          onPaste={(_event: PasteEvent) => {
-            lastPasteAt = Date.now()
-          }}
-          onContentChange={(value) => {
-            const text = typeof value === "string" ? value : (promptRef?.plainText ?? "")
-            const fromPaste = Date.now() - lastPasteAt < 1000
-            if (fromPaste) lastPasteAt = 0
-            setPromptText(text)
-            if (fromPaste) setMentions([])
-            else queueMicrotask(() => void refreshMentions(text))
-          }}
-        />
-      </box>
-      <box height={1} flexDirection="row">
-        <text fg={theme.borderStrong}>┃</text>
-      </box>
-      <box height={1} flexDirection="row" gap={1} alignItems="center">
-        <text fg={theme.borderStrong}>┃</text>
-        <text fg={theme.accent}>{labelMode(mode())}</text>
-        <text fg={theme.textFaint}>·</text>
-        <text fg={theme.textMuted}>{modelName(modelId())}</text>
-        <For each={one(promptText().startsWith("!") ? true : undefined)}>
-          {() => <text fg={theme.textFaint}>· shell</text>}
-        </For>
-      </box>
-      <box flexDirection="row">
-        <text fg={theme.borderStrong}>╹</text>
-        <text fg={theme.border}>{"▀".repeat(Math.max(8, cardWidth() - 2))}</text>
-      </box>
-      <box height={1} flexDirection="row" justifyContent="space-between">
-        <text fg={theme.textFaint}>{props.projectPath}</text>
-        <text fg={theme.textFaint}>{`${compactCount(contextTokens())} (${contextPercent()}%) · ctrl+p commands`}</text>
-      </box>
-    </box>
-  )
+    )
+  }
 
   const MessageBlock = (item: { block: Block }) => {
     const block = item.block
@@ -1672,29 +1699,30 @@ export function App(props: AppProps) {
 
   return (
     <box width="100%" height="100%" backgroundColor={theme.background} flexDirection="column">
-      <SessionStrip />
-      <box height={1} />
-      <For each={one(blocks().length === 0 && !busy() ? true : undefined)}>
+      <For each={one(isWelcome() ? undefined : true)}>
+        {() => (
+          <>
+            <SessionStrip />
+            <box height={1} />
+          </>
+        )}
+      </For>
+      <For each={one(isWelcome())}>
         {() => (
           <box flexGrow={1} flexDirection="column">
-            <box height={Math.max(1, cardTop() - 10)} />
+            <box height={welcomeTopSpacer()} />
             <box flexDirection="column" alignItems="center">
-              <text fg={theme.accent}>▄</text>
               <For each={WORDMARK}>{(line) => <text fg={theme.text}>{line}</text>}</For>
             </box>
-            <box height={1} />
-            <box height={1} flexDirection="row" justifyContent="center">
-              <text fg={theme.textMuted}>{`lavocode ${VERSION}${status() === "Ready" ? "" : ` · ${status()}`}`}</text>
-            </box>
-            <box height={1} />
-            <box width="100%" flexShrink={0} flexDirection="row" paddingLeft={2} paddingRight={2}>
-              <For each={one(overlay() ? undefined : true)}>{() => <Composer />}</For>
+            <box height={3} />
+            <box width="100%" flexShrink={0} flexDirection="row" justifyContent="center">
+              <For each={one(overlay() ? undefined : true)}>{() => <Composer welcome />}</For>
             </box>
           </box>
         )}
       </For>
 
-      <For each={one(blocks().length > 0 || busy() ? true : undefined)}>
+      <For each={one(!isWelcome())}>
         {() => (
           <box flexGrow={1} flexDirection="column">
             <box flexGrow={1} minHeight={0} flexDirection="row" paddingLeft={1} paddingRight={1}>
@@ -1802,7 +1830,7 @@ export function App(props: AppProps) {
             position="absolute"
             left={Math.max(1, cardLeft() - 1)}
             top={Math.max(1, cardTop() - mentions().length - 7)}
-            width={cardWidth()}
+            width={overlayWidth()}
             height={Math.min(mentions().length + 6, 12)}
             backgroundColor={theme.surfaceRaised}
             border
@@ -1836,7 +1864,7 @@ export function App(props: AppProps) {
             top={overlayTop()}
             width={overlayWidth()}
             height={Math.min(
-              Math.max(overlayHeight(), promptHeight() + 6),
+              Math.max(overlayHeight(), composerPromptHeight() + 6),
               Math.max(8, dimensions().height - overlayTop() - 1),
             )}
             backgroundColor={theme.background}
