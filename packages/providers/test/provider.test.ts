@@ -3,7 +3,7 @@ import { defaultConfig, type StreamChunk, type StreamInput } from "@lavocode/sch
 import { anthropic } from "../src/anthropic.js"
 import { gemini } from "../src/gemini.js"
 import { ollama } from "../src/ollama.js"
-import { parseModel, streamModel } from "../src/index.js"
+import { checkConnection, listModels, parseModel, streamModel, unavailableReason } from "../src/index.js"
 
 describe("provider registry", () => {
   test("parses provider prefixes", () => {
@@ -223,6 +223,88 @@ describe("provider registry", () => {
       expect(chunks).toContainEqual({ type: "finish", reason: "stop" })
     } finally {
       server.stop(true)
+    }
+  })
+
+  test("lists only installed Ollama models and rejects stale model ids", async () => {
+    const server = Bun.serve({
+      port: 0,
+      fetch(request) {
+        if (new URL(request.url).pathname !== "/api/tags") return new Response("not found", { status: 404 })
+        return Response.json({ models: [{ name: "local-coder:latest", details: { context_length: 32768 } }] })
+      },
+    })
+    try {
+      const config = defaultConfig()
+      config.providers.ollama = { enabled: true, baseURL: server.url.toString().replace(/\/$/, "") }
+      const models = await listModels(config)
+      expect(models.map((model) => model.id)).toEqual(["ollama:local-coder:latest"])
+      expect(await unavailableReason("ollama:local-coder:latest", config)).toBeUndefined()
+      expect(await unavailableReason("ollama:qwen2.5-coder", config)).toContain("not installed")
+    } finally {
+      server.stop(true)
+    }
+  })
+
+  test("does not advertise models for an unreachable Lavocode gateway", async () => {
+    const config = defaultConfig()
+    config.gatewayURL = "http://127.0.0.1:1"
+    expect((await listModels(config)).some((model) => model.provider === "lavocode")).toBe(false)
+    expect(await unavailableReason("lavocode/free-default", config)).toContain("unreachable")
+  })
+
+  test("verifies connection details before accepting them", async () => {
+    const server = Bun.serve({
+      port: 0,
+      fetch(request) {
+        return new URL(request.url).pathname === "/v1/models"
+          ? Response.json({ data: [{ id: "verified-model" }] })
+          : new Response("not found", { status: 404 })
+      },
+    })
+    try {
+      const config = defaultConfig()
+      const baseURL = server.url.toString().replace(/\/$/, "")
+      const ok = await checkConnection(config, { provider: "lavocode", baseURL })
+      expect(ok.ok).toBe(true)
+      expect(ok.models.some((model) => model.id === "lavocode:verified-model")).toBe(true)
+      const bad = await checkConnection(config, { provider: "lavocode", baseURL: "http://127.0.0.1:1" })
+      expect(bad.ok).toBe(false)
+      expect(bad.message).toContain("unreachable")
+    } finally {
+      server.stop(true)
+    }
+  })
+
+  test("emits a clear error when a provider stops responding", async () => {
+    const previousTimeout = process.env.LAVOCODE_STREAM_TIMEOUT_MS
+    process.env.LAVOCODE_STREAM_TIMEOUT_MS = "1000"
+    const server = Bun.serve({
+      port: 0,
+      fetch() {
+        return new Promise<Response>(() => {})
+      },
+    })
+    try {
+      const config = defaultConfig()
+      config.gatewayURL = server.url.toString().replace(/\/$/, "")
+      const chunks: StreamChunk[] = []
+      for await (const chunk of streamModel(
+        {
+          modelId: "lavocode/free-default",
+          system: "system",
+          messages: [{ role: "user", content: [{ type: "text", text: "hi" }] }],
+          tools: [],
+        },
+        config,
+      )) {
+        chunks.push(chunk)
+      }
+      expect(chunks.some((chunk) => chunk.type === "error" && chunk.message.includes("stopped responding"))).toBe(true)
+    } finally {
+      server.stop(true)
+      if (previousTimeout === undefined) delete process.env.LAVOCODE_STREAM_TIMEOUT_MS
+      else process.env.LAVOCODE_STREAM_TIMEOUT_MS = previousTimeout
     }
   })
 

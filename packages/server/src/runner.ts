@@ -113,8 +113,16 @@ export class SessionRunner {
       this.events.publish({ type: "context.updated", sessionId, text: context.slice(0, 4000) })
 
       const models = await listModels(this.config)
-      const model = models.find((item) => item.id === modelId) ?? models[0]
+      const selected = models.find((item) => item.id === modelId)
+      const model = selected ?? models[0]
       if (!model) throw new Error("No models available. Connect a provider or start Ollama.")
+      if (!selected) {
+        this.events.publish({
+          type: "status.updated",
+          sessionId,
+          text: `Using available model ${model.name}`,
+        })
+      }
 
       const mode = input.mode ?? session.mode
       const system = [

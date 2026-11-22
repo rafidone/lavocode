@@ -12,7 +12,7 @@ import {
   saveConfig,
   SessionStore,
 } from "@lavocode/core"
-import { listModels } from "@lavocode/providers"
+import { checkConnection, listModels } from "@lavocode/providers"
 import {
   AgentInfo,
   AnswerInput,
@@ -447,6 +447,12 @@ export async function startService(options: ServiceOptions = {}): Promise<Lavoco
 
     if (matchPath(pathname, routes.connect.path) && method === routes.connect.method) {
       const input = ConnectInput.parse(await readJson(request))
+      const verified = await checkConnection(config, {
+        provider: input.provider as ProviderId,
+        ...(input.apiKey ? { apiKey: input.apiKey } : {}),
+        ...(input.baseURL ? { baseURL: input.baseURL } : {}),
+      })
+      if (!verified.ok) return errorResponse(verified.message, 400)
       if (input.provider === "lavocode" && input.baseURL) config.gatewayURL = input.baseURL
       const providerKey = input.provider as ProviderId
       const provider = config.providers[providerKey] ?? {}
@@ -455,7 +461,7 @@ export async function startService(options: ServiceOptions = {}): Promise<Lavoco
       provider.enabled = true
       config.providers[providerKey] = provider
       await saveConfig(config)
-      events.publish({ type: "models.updated", models: await listModels(config) })
+      events.publish({ type: "models.updated", models: verified.models })
       return json(publicConfig(config))
     }
 

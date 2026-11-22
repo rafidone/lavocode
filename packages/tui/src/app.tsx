@@ -3,6 +3,7 @@ import {
   createCliRenderer,
   CliRenderEvents,
   type InputRenderable,
+  type MouseEvent,
   type ScrollBoxRenderable,
   type SelectRenderable,
   type TextareaRenderable,
@@ -149,9 +150,24 @@ function truncate(text: string, max: number): string {
 }
 
 function statusMark(status: BlockStatus | undefined): string {
-  if (status === "running" || status === "streaming") return "●"
+  if (status === "running" || status === "streaming") return "•"
   if (status === "error") return "✗"
   return "✓"
+}
+
+function labelMode(mode: Mode): string {
+  return mode === "build" ? "Build" : "Plan"
+}
+
+function blockColor(block: Block): string {
+  if (block.status === "error" || block.tone === "error") return theme.error
+  if (block.status === "running" || block.status === "streaming") return theme.accent
+  return theme.success
+}
+
+function compactCount(value: number): string {
+  if (value < 1000) return String(value)
+  return `${(value / 1000).toFixed(1)}K`
 }
 
 function estimateTokens(text: string): number {
@@ -295,6 +311,7 @@ Keybindings
   @              Mention file · @general <task>
   / or ctrl+p    Command palette
   ctrl+x m/a/n/l/r/x/b   Models · agents · new · sessions · rename · export · panel
+  ctrl+x p/[ /]          Previous / next session
   ctrl+u         Clear prompt
   ctrl+c         Exit`
 
@@ -333,6 +350,7 @@ export function App(props: AppProps) {
   const [leaderArmed, setLeaderArmed] = createSignal(false)
   const [sidebarVisible, setSidebarVisible] = createSignal(true)
   const [sessionScopeAll, setSessionScopeAll] = createSignal(false)
+  const [sessionsCache, setSessionsCache] = createSignal<Session[]>([])
 
   let promptRef: TextareaRenderable | undefined
   let overlayInputRef: InputRenderable | undefined
@@ -347,6 +365,7 @@ export function App(props: AppProps) {
 
   const wide = createMemo(() => dimensions().width >= 110)
   const showSidebar = createMemo(() => wide() && sidebarVisible())
+  const sessionIndex = createMemo(() => sessionsCache().findIndex((item) => item.id === sessionId()))
   const toolTrail = createMemo(() =>
     blocks()
       .filter((block) => block.kind === "tool")
@@ -357,6 +376,7 @@ export function App(props: AppProps) {
     const fromModel = lastAssistant()?.inputTokens
     return typeof fromModel === "number" && fromModel > 0 ? fromModel : estimateTokens(contextText())
   })
+  const contextPercent = createMemo(() => Math.min(100, Math.round((contextTokens() / 200000) * 100)))
   const modelName = (id: string) => modelsCache().find((model) => model.id === id)?.name ?? id.split(":").at(-1) ?? id
   const permissionRequest = () => {
     const current = overlay()
@@ -435,6 +455,36 @@ export function App(props: AppProps) {
       status: tone === "error" ? "error" : "done",
     })
 
+  const refreshSessions = async () => {
+    try {
+      setSessionsCache(await props.client.listSessions({ projectPath: props.projectPath }))
+    } catch {
+      // The strip stays usable when a transient list request fails.
+    }
+  }
+
+  const cacheSession = (next: Session) =>
+    setSessionsCache((current) => current.map((item) => (item.id === next.id ? next : item)))
+
+  const switchToSession = async (id: string) => {
+    if (!id || id === sessionId()) return
+    try {
+      const detail = await props.client.getSession(id)
+      resetSessionView(detail.session, blocksFromDetail(detail))
+      setStatus(`Session: ${detail.session.title}`)
+    } catch (error) {
+      systemBlock(`Unable to switch session: ${error instanceof Error ? error.message : String(error)}`, "error")
+    }
+  }
+
+  const cycleSession = (delta: -1 | 1) => {
+    const sessions = sessionsCache()
+    const index = sessionIndex()
+    if (sessions.length < 2 || index < 0) return
+    const next = sessions[(index + delta + sessions.length) % sessions.length]
+    if (next) void switchToSession(next.id)
+  }
+
   const closeOverlay = () => {
     setOverlay(undefined)
     setOptions([])
@@ -504,6 +554,7 @@ export function App(props: AppProps) {
     currentAssistantId = undefined
     currentReasoningId = undefined
     startedAt = 0
+    void refreshSessions()
   }
 
   const refreshMentions = async (value = promptRef?.plainText ?? "") => {
@@ -550,7 +601,11 @@ export function App(props: AppProps) {
       setModelsCache(models)
       if (overlay()?.kind !== "models") return
       if (models.length === 0) {
-        setOptions([{ label: "No models available — use /connect", value: "", section: "Models" }])
+        setOptions([
+          { label: "No available models", value: "", section: "Models" },
+          { label: "Connect a provider", value: "/connect", section: "Models" },
+          { label: "Or start Ollama locally", value: "/connect ollama http://127.0.0.1:11434", section: "Models" },
+        ])
         return
       }
       setOptions(
@@ -622,6 +677,7 @@ export function App(props: AppProps) {
     openOverlay({ kind: "resume" }, [{ label: "Loading sessions…", value: "", section: "Sessions" }])
     try {
       const sessions = await props.client.listSessions(all ? { all: true } : { projectPath: props.projectPath })
+      if (!all) setSessionsCache(sessions)
       if (overlay()?.kind !== "resume") return
       if (sessions.length === 0) {
         setOptions([{ label: "No sessions found", value: "", section: "Sessions" }])
@@ -676,6 +732,7 @@ export function App(props: AppProps) {
     try {
       const updated = await props.client.renameSession(sessionId(), { title: title.trim() })
       setSession(updated)
+      cacheSession(updated)
       setStatus("Session renamed")
     } catch (error) {
       systemBlock(`Rename failed: ${error instanceof Error ? error.message : String(error)}`, "error")
@@ -998,6 +1055,8 @@ export function App(props: AppProps) {
     else if (name === "a") void openAgents()
     else if (name === "n") void newSession()
     else if (name === "l" || name === "s") void openResume(true)
+    else if (name === "p" || name === "[") cycleSession(-1)
+    else if (name === "]") cycleSession(1)
     else if (name === "r") {
       openOverlay(
         { kind: "input", title: "Rename session", value: session().title, hint: "new title", action: "rename" },
@@ -1037,6 +1096,11 @@ export function App(props: AppProps) {
     }
     const option = filteredOptions()[overlayIndex()]
     if (!option?.value) return
+    if (current.kind === "models" && option.value.startsWith("/")) {
+      closeOverlay()
+      queueMicrotask(() => void runCommand(option.value))
+      return
+    }
     if (current.kind === "models") void selectModel(option.value)
     else if (current.kind === "resume") void resumeSession(option.value)
     else if (current.kind === "agents") void selectAgent(option.value)
@@ -1051,6 +1115,7 @@ export function App(props: AppProps) {
         return
       case "session.updated":
         setSession(event.session)
+        cacheSession(event.session)
         setMode(event.session.mode)
         setAgentId(event.session.agentId)
         setModelId(event.session.modelId)
@@ -1221,6 +1286,7 @@ export function App(props: AppProps) {
   onMount(() => {
     eventController = new AbortController()
     void subscribeEvents(eventController)
+    void refreshSessions()
     void props.client
       .context(props.projectPath)
       .then((result) => setContextText(result.text))
@@ -1374,9 +1440,10 @@ export function App(props: AppProps) {
     }
   })
 
-  onAnimationTick(12, () => {
+  onAnimationTick(4, () => {
+    if (!busy()) return
     setTick((value) => value + 1)
-    if (busy() && startedAt > 0) setElapsed(Date.now() - startedAt)
+    if (startedAt > 0) setElapsed(Date.now() - startedAt)
   })
 
   const overlayHeight = () => {
@@ -1414,9 +1481,30 @@ export function App(props: AppProps) {
   const footerText = () => {
     const parts = [status()]
     if (busy()) parts.push("esc interrupt")
-    parts.push(`${contextTokens()} tokens`, "ctrl+p commands")
     return parts.join(" · ")
   }
+
+  const SessionStrip = () => (
+    <box height={1} flexDirection="row" gap={1} alignItems="center" paddingLeft={2} paddingRight={1}>
+      <box flexDirection="row" gap={1} onMouseDown={(event: MouseEvent) => event.button === 0 && void openResume(true)}>
+        <text fg={theme.accent}>•</text>
+        <text fg={theme.text}>{session().title}</text>
+      </box>
+      <box flexGrow={1} />
+      <box
+        flexDirection="row"
+        gap={1}
+        onMouseDown={(event: MouseEvent) => {
+          if (event.button !== 0) return
+          event.stopPropagation()
+          void newSession()
+        }}
+      >
+        <text fg={theme.accent}>+</text>
+        <text fg={theme.textMuted}>New session</text>
+      </box>
+    </box>
+  )
 
   const Composer = () => (
     <box width={cardWidth()} flexDirection="column">
@@ -1451,17 +1539,15 @@ export function App(props: AppProps) {
       <box height={1} flexDirection="row">
         <text fg={theme.borderStrong}>┃</text>
       </box>
-      <box height={1} flexDirection="row" gap={2} alignItems="center">
+      <box height={1} flexDirection="row" gap={1} alignItems="center">
         <text fg={theme.borderStrong}>┃</text>
-        <text fg={theme.accent}>{mode()}</text>
+        <text fg={theme.accent}>{labelMode(mode())}</text>
         <text fg={theme.textFaint}>·</text>
         <text fg={theme.textMuted}>{modelName(modelId())}</text>
         <For each={one(promptText().startsWith("!") ? true : undefined)}>
           {() => <text fg={theme.textFaint}>· shell</text>}
         </For>
-        <For each={one(busy() ? true : undefined)}>
-          {() => <text fg={theme.textFaint}>· {nucleusFrame(tick())}</text>}
-        </For>
+        <For each={one(busy() ? true : undefined)}>{() => <text fg={theme.accent}>· {nucleusFrame(tick())}</text>}</For>
       </box>
       <box flexDirection="row">
         <text fg={theme.borderStrong}>╹</text>
@@ -1469,7 +1555,7 @@ export function App(props: AppProps) {
       </box>
       <box height={1} flexDirection="row" justifyContent="space-between">
         <text fg={theme.textFaint}>{props.projectPath}</text>
-        <text fg={theme.textFaint}>shift+tab agents · ctrl+p commands</text>
+        <text fg={theme.textFaint}>{`${compactCount(contextTokens())} (${contextPercent()}%) · ctrl+p commands`}</text>
       </box>
     </box>
   )
@@ -1477,7 +1563,7 @@ export function App(props: AppProps) {
   const MessageBlock = (item: { block: Block }) => {
     const block = item.block
     const meta = () => {
-      const parts = [mode(), modelName(block.modelId ?? modelId())]
+      const parts = [labelMode(mode()), modelName(block.modelId ?? modelId())]
       if (block.finishedAt && block.startedAt) parts.push(formatElapsed(block.finishedAt - block.startedAt))
       const rate = throughput(block)
       if (rate) parts.push(rate)
@@ -1503,9 +1589,7 @@ export function App(props: AppProps) {
       return (
         <box flexDirection="column" gap={0}>
           <box flexDirection="row" gap={1}>
-            <text fg={block.status === "error" ? theme.error : theme.textMuted}>
-              {`${block.status === "running" ? nucleusFrame(tick()) : statusMark(block.status)} ${block.title ?? "tool"}`}
-            </text>
+            <text fg={blockColor(block)}>{`${statusMark(block.status)} ${block.title ?? "tool"}`}</text>
             <For
               each={one(
                 block.finishedAt && block.startedAt ? formatElapsed(block.finishedAt - block.startedAt) : undefined,
@@ -1528,8 +1612,8 @@ export function App(props: AppProps) {
       return (
         <box flexDirection="column" gap={0}>
           <box flexDirection="row" gap={1}>
-            <text fg={theme.textMuted}>+</text>
-            <text fg={theme.textMuted}>Thought</text>
+            <text fg={theme.warning}>+</text>
+            <text fg={theme.warning}>Thought</text>
             <For
               each={one(
                 block.finishedAt && block.startedAt ? formatElapsed(block.finishedAt - block.startedAt) : undefined,
@@ -1573,9 +1657,6 @@ export function App(props: AppProps) {
         </For>
         <box flexDirection="row" gap={1} alignItems="center">
           <text fg={theme.textMuted}>{meta()}</text>
-          <For each={one(block.status === "streaming" && busy() ? nucleusFrame(tick()) : undefined)}>
-            {(frame) => <text fg={theme.accent}>{frame}</text>}
-          </For>
         </box>
       </box>
     )
@@ -1583,18 +1664,17 @@ export function App(props: AppProps) {
 
   return (
     <box width="100%" height="100%" backgroundColor={theme.background} flexDirection="column">
+      <SessionStrip />
+      <box height={1} />
       <For each={one(blocks().length === 0 && !busy() ? true : undefined)}>
         {() => (
           <box flexGrow={1} flexDirection="column">
-            <box height={Math.max(1, cardTop() - 9)} />
+            <box height={Math.max(1, cardTop() - 10)} />
             <box flexDirection="column" alignItems="center">
-              <text fg={theme.textFaint}>▄</text>
-              <For each={WORDMARK}>{(line) => <text fg={theme.accent}>{line}</text>}</For>
+              <text fg={theme.accent}>▄</text>
+              <For each={WORDMARK}>{(line) => <text fg={theme.text}>{line}</text>}</For>
             </box>
             <box height={1} />
-            <box height={1} flexDirection="row" justifyContent="center">
-              <text fg={theme.textFaint}>● • · · ·</text>
-            </box>
             <box height={1} flexDirection="row" justifyContent="center">
               <text fg={theme.textMuted}>{`lavocode ${VERSION}${status() === "Ready" ? "" : ` · ${status()}`}`}</text>
             </box>
@@ -1610,28 +1690,21 @@ export function App(props: AppProps) {
       <For each={one(blocks().length > 0 || busy() ? true : undefined)}>
         {() => (
           <box flexGrow={1} flexDirection="column">
-            <box height={1} flexDirection="row" gap={1} alignItems="center" padding={1}>
-              <text fg={busy() ? theme.accent : theme.textMuted}>{busy() ? nucleusFrame(tick()) : "•"}</text>
-              <text fg={theme.text}>{session().title}</text>
-              <box flexGrow={1} />
-              <text fg={theme.textFaint}>{formatElapsed(elapsed())}</text>
-              <text fg={theme.textFaint}>+</text>
-            </box>
-
-            <box flexGrow={1} flexDirection="row" padding={1}>
+            <box flexGrow={1} flexDirection="row" paddingLeft={1} paddingRight={1}>
               <box flexGrow={1} flexDirection="column" gap={1}>
                 <scrollbox
                   ref={(element) => {
                     scrollRef = element ?? undefined
                   }}
                   flexGrow={1}
-                  padding={1}
+                  paddingLeft={1}
+                  paddingRight={1}
                 >
                   <For each={blocks()}>{(block) => <MessageBlock block={block} />}</For>
                   <For each={one(busy() && blocks().length === 0 ? true : undefined)}>
                     {() => (
                       <box flexDirection="row" gap={1}>
-                        <text fg={theme.accent}>{nucleusFrame(tick())}</text>
+                        <text fg={theme.accent}>•</text>
                         <text fg={theme.textMuted}>Working</text>
                         <text fg={theme.textFaint}>esc interrupt</text>
                       </box>
@@ -1652,9 +1725,7 @@ export function App(props: AppProps) {
                     <box height={1} />
                     <text fg={theme.textMuted}>Context</text>
                     <text fg={theme.text}>{`${contextTokens().toLocaleString()} tokens`}</text>
-                    <text fg={theme.textFaint}>
-                      {`${Math.min(100, Math.round((contextTokens() / 200000) * 100))}% used`}
-                    </text>
+                    <text fg={theme.textFaint}>{`${contextPercent()}% used`}</text>
                     <box height={1} />
                     <text fg={theme.text}>Getting started</text>
                     <text fg={theme.textMuted} wrapMode="word">
@@ -1668,20 +1739,20 @@ export function App(props: AppProps) {
                     <text fg={theme.text}>Session</text>
                     <text fg={theme.textMuted}>{`agent  ${agentId()}`}</text>
                     <text fg={theme.textMuted}>{`model  ${modelName(modelId())}`}</text>
-                    <text fg={theme.textMuted}>{`mode   ${mode()}`}</text>
-                    <box height={1} />
-                    <text fg={theme.text}>Tools</text>
-                    <For
-                      each={
-                        toolTrail().length > 0
-                          ? toolTrail()
-                          : [{ id: "none", kind: "tool" as const, title: "none", text: "", status: "done" as const }]
-                      }
-                    >
-                      {(tool) => (
-                        <text fg={theme.textMuted}>
-                          {`${tool.status === "running" ? nucleusFrame(tick()) : statusMark(tool.status)} ${tool.title ?? "tool"}`}
-                        </text>
+                    <text fg={theme.textMuted}>{`mode   ${labelMode(mode())}`}</text>
+                    <For each={one(toolTrail().length > 0 ? true : undefined)}>
+                      {() => (
+                        <>
+                          <box height={1} />
+                          <text fg={theme.text}>Tools</text>
+                          <For each={toolTrail()}>
+                            {(tool) => (
+                              <text fg={tool.status === "error" ? theme.error : theme.textMuted}>
+                                {`${statusMark(tool.status)} ${tool.title ?? "tool"}`}
+                              </text>
+                            )}
+                          </For>
+                        </>
                       )}
                     </For>
                   </box>
@@ -1690,10 +1761,7 @@ export function App(props: AppProps) {
             </box>
 
             <box height={1} flexDirection="row" alignItems="center" gap={1} padding={1}>
-              <For each={one(busy() ? nucleusFrame(tick()) : undefined)}>
-                {(frame) => <text fg={theme.accent}>{frame}</text>}
-              </For>
-              <text fg={status() === "Ready" ? theme.textMuted : theme.text}>{footerText()}</text>
+              <text fg={status() === "Ready" ? theme.textMuted : theme.accent}>{footerText()}</text>
             </box>
           </box>
         )}
@@ -1730,9 +1798,9 @@ export function App(props: AppProps) {
               {(file, index) => (
                 <box
                   height={1}
-                  backgroundColor={index() === mentionIndex() ? theme.inverseBackground : theme.surfaceRaised}
+                  backgroundColor={index() === mentionIndex() ? theme.focusBackground : theme.surfaceRaised}
                 >
-                  <text fg={index() === mentionIndex() ? theme.inverseText : theme.textMuted}>{file}</text>
+                  <text fg={index() === mentionIndex() ? theme.focusText : theme.textMuted}>{file}</text>
                 </box>
               )}
             </For>
@@ -1759,7 +1827,7 @@ export function App(props: AppProps) {
             gap={1}
           >
             <box height={1} flexDirection="row" justifyContent="space-between">
-              <text fg={theme.text}>{overlayTitle()}</text>
+              <text fg={theme.accent}>{overlayTitle()}</text>
               <text fg={theme.textFaint}>esc</text>
             </box>
 
@@ -1790,10 +1858,10 @@ export function App(props: AppProps) {
                     height={4}
                     backgroundColor={theme.surface}
                     textColor={theme.text}
-                    focusedBackgroundColor={theme.inverseBackground}
-                    focusedTextColor={theme.inverseText}
-                    selectedBackgroundColor={theme.inverseBackground}
-                    selectedTextColor={theme.inverseText}
+                    focusedBackgroundColor={theme.focusBackground}
+                    focusedTextColor={theme.focusText}
+                    selectedBackgroundColor={theme.focusBackground}
+                    selectedTextColor={theme.focusText}
                     options={[
                       { name: "Allow once", description: "Allow this action only", value: "once" },
                       { name: "Always allow for session", description: "Remember for this session", value: "always" },
@@ -1874,10 +1942,10 @@ export function App(props: AppProps) {
                               <box
                                 height={1}
                                 backgroundColor={
-                                  index() === overlayIndex() ? theme.inverseBackground : theme.surfaceRaised
+                                  index() === overlayIndex() ? theme.focusBackground : theme.surfaceRaised
                                 }
                               >
-                                <text fg={index() === overlayIndex() ? theme.inverseText : theme.textMuted}>
+                                <text fg={index() === overlayIndex() ? theme.focusText : theme.textMuted}>
                                   {`  ${option.label}${option.hint ? `  ${option.hint}` : ""}`}
                                 </text>
                               </box>

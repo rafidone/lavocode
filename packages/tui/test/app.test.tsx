@@ -156,7 +156,11 @@ async function renderState(initial: AppInitialState, width = 100): Promise<strin
 describe("App render smoke", () => {
   test("renders welcome, running, tool, permission, mention, and error states without orphan text", async () => {
     const states: Array<{ name: string; initial: AppInitialState; expected: string[] }> = [
-      { name: "welcome", initial: {}, expected: ["lavocode 0.0.0-dev", "Ask anything…", "ctrl+p commands"] },
+      {
+        name: "welcome",
+        initial: {},
+        expected: ["Smoke test", "+ New session", "lavocode 0.0.0-dev", "Ask anything…", "ctrl+p commands"],
+      },
       {
         name: "running",
         initial: {
@@ -174,7 +178,7 @@ describe("App render smoke", () => {
             },
           ],
         },
-        expected: ["Working", "thinking", "esc interrupt"],
+        expected: ["Smoke test", "+ New session", "Working", "thinking", "esc interrupt"],
       },
       {
         name: "tool-call",
