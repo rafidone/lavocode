@@ -225,6 +225,39 @@ describe("App render smoke", () => {
     }
   }, 30_000)
 
+  test("keeps bracketed and raw multi-line pastes as one prompt", async () => {
+    const pasted = Array.from(
+      { length: 40 },
+      (_, index) => `Line ${index + 1}: ${"alpha beta gamma ".repeat(6).trim()}`,
+    ).join("\n")
+    for (const paste of ["bracketed", "raw"] as const) {
+      let submitted: string | undefined
+      const pasteClient: TuiClient = {
+        ...client,
+        prompt: async (_id, input) => {
+          submitted = input.text
+          return session
+        },
+      }
+      const setup = await testRender(() => <App client={pasteClient} session={session} projectPath="/workspace" />, {
+        width: 100,
+        height: 30,
+      })
+      try {
+        await setup.flush()
+        if (paste === "bracketed") await setup.mockInput.pasteBracketedText(pasted)
+        else await setup.mockInput.pressKeys([pasted])
+        await setup.flush()
+        expect(submitted, `${paste} paste should not submit early`).toBeUndefined()
+        setup.mockInput.pressEnter()
+        await setup.flush()
+        expect(submitted, `${paste} paste should submit the complete text`).toBe(pasted)
+      } finally {
+        await setup.dispose()
+      }
+    }
+  }, 30_000)
+
   test("renders the session panel on wide terminals", async () => {
     const frame = await renderState(
       {

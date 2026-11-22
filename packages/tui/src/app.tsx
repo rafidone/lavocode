@@ -4,6 +4,7 @@ import {
   CliRenderEvents,
   type InputRenderable,
   type MouseEvent,
+  type PasteEvent,
   type ScrollBoxRenderable,
   type SelectRenderable,
   type TextareaRenderable,
@@ -318,7 +319,7 @@ Keybindings
 const PROMPT_KEY_BINDINGS: Array<{ name: string; action: "submit" | "newline"; shift?: boolean }> = [
   { name: "return", action: "submit" },
   { name: "kpenter", action: "submit" },
-  { name: "linefeed", action: "submit" },
+  { name: "linefeed", action: "newline" },
   { name: "return", shift: true, action: "newline" },
   { name: "kpenter", shift: true, action: "newline" },
 ]
@@ -333,7 +334,7 @@ export function App(props: AppProps) {
   const [agentId, setAgentId] = createSignal(props.initial?.agentId ?? props.session.agentId)
   const [modelId, setModelId] = createSignal(props.initial?.modelId ?? props.session.modelId)
   const [tick, setTick] = createSignal(0)
-  const [elapsed, setElapsed] = createSignal(props.initial?.elapsed ?? 0)
+  const [, setElapsed] = createSignal(props.initial?.elapsed ?? 0)
   const [busy, setBusy] = createSignal(props.initial?.busy ?? false)
   const [overlay, setOverlay] = createSignal<Overlay | undefined>(props.initial?.overlay)
   const [options, setOptions] = createSignal<Option[]>(props.initial?.options ?? [])
@@ -353,6 +354,7 @@ export function App(props: AppProps) {
   const [sessionsCache, setSessionsCache] = createSignal<Session[]>([])
 
   let promptRef: TextareaRenderable | undefined
+  let lastPasteAt = 0
   let overlayInputRef: InputRenderable | undefined
   let permissionRef: SelectRenderable | undefined
   let scrollRef: ScrollBoxRenderable | undefined
@@ -402,20 +404,17 @@ export function App(props: AppProps) {
     }
     return sections
   })
-  const cardWidth = createMemo(() => Math.max(40, Math.min(74, dimensions().width - (showSidebar() ? 46 : 10))))
+  const cardWidth = createMemo(() => Math.max(40, Math.min(144, dimensions().width - 10)))
   const promptHeight = createMemo(() => {
-    const width = Math.max(28, cardWidth() - 6)
+    const width = Math.max(40, cardWidth() - 8)
     const lines = textLines(promptText()).reduce(
       (total, line) => total + Math.max(1, Math.ceil(line.length / width)),
       0,
     )
-    return Math.max(1, Math.min(6, lines))
+    return Math.max(2, Math.min(8, lines))
   })
-  const cardLeft = createMemo(() => Math.max(1, Math.floor((dimensions().width - cardWidth()) / 2)))
-  const cardTop = createMemo(() => {
-    if (blocks().length === 0 && !busy()) return Math.max(1, Math.floor(dimensions().height / 2) + 2)
-    return Math.max(1, dimensions().height - (promptHeight() + 7))
-  })
+  const cardLeft = () => 2
+  const cardTop = createMemo(() => Math.max(1, dimensions().height - (promptHeight() + 7)))
   const overlayWidth = cardWidth
   const overlayLeft = cardLeft
   const overlayTop = () => Math.max(1, Math.min(cardTop(), dimensions().height - overlayHeight() - 1))
@@ -1388,10 +1387,7 @@ export function App(props: AppProps) {
         return
       }
     }
-    if (
-      (key.name === "enter" || key.name === "return" || key.name === "kpenter" || key.name === "linefeed") &&
-      !key.shift
-    ) {
+    if ((key.name === "enter" || key.name === "return" || key.name === "kpenter") && !key.shift) {
       key.preventDefault()
       void submitPrompt()
       return
@@ -1507,7 +1503,7 @@ export function App(props: AppProps) {
   )
 
   const Composer = () => (
-    <box width={cardWidth()} flexDirection="column">
+    <box width={cardWidth()} height={promptHeight() + 5} flexShrink={0} flexDirection="column">
       <box height={1} flexDirection="row">
         <text fg={theme.borderStrong}>┃</text>
       </box>
@@ -1529,10 +1525,16 @@ export function App(props: AppProps) {
           focusedTextColor={theme.text}
           keyBindings={PROMPT_KEY_BINDINGS}
           onSubmit={() => void submitPrompt()}
+          onPaste={(_event: PasteEvent) => {
+            lastPasteAt = Date.now()
+          }}
           onContentChange={(value) => {
             const text = typeof value === "string" ? value : (promptRef?.plainText ?? "")
+            const fromPaste = Date.now() - lastPasteAt < 1000
+            if (fromPaste) lastPasteAt = 0
             setPromptText(text)
-            queueMicrotask(() => void refreshMentions(text))
+            if (fromPaste) setMentions([])
+            else queueMicrotask(() => void refreshMentions(text))
           }}
         />
       </box>
@@ -1547,7 +1549,6 @@ export function App(props: AppProps) {
         <For each={one(promptText().startsWith("!") ? true : undefined)}>
           {() => <text fg={theme.textFaint}>· shell</text>}
         </For>
-        <For each={one(busy() ? true : undefined)}>{() => <text fg={theme.accent}>· {nucleusFrame(tick())}</text>}</For>
       </box>
       <box flexDirection="row">
         <text fg={theme.borderStrong}>╹</text>
@@ -1571,23 +1572,29 @@ export function App(props: AppProps) {
     }
     if (block.kind === "user") {
       return (
-        <box flexDirection="row" gap={1}>
-          <text fg={theme.borderStrong}>┃</text>
-          <box flexDirection="column" flexGrow={1}>
-            <For each={textLines(block.text)}>
-              {(line) => (
-                <text fg={theme.text} wrapMode="word">
-                  {line}
-                </text>
-              )}
-            </For>
+        <box flexDirection="column" gap={0}>
+          <box height={1} flexDirection="row" gap={1}>
+            <text fg={theme.borderStrong}>┃</text>
+            <text fg={theme.textFaint}>You</text>
+          </box>
+          <box flexDirection="row" gap={1}>
+            <text fg={theme.borderStrong}>┃</text>
+            <box flexDirection="column" flexGrow={1} paddingLeft={1}>
+              <For each={textLines(block.text)}>
+                {(line) => (
+                  <text fg={theme.text} wrapMode="word">
+                    {line}
+                  </text>
+                )}
+              </For>
+            </box>
           </box>
         </box>
       )
     }
     if (block.kind === "tool") {
       return (
-        <box flexDirection="column" gap={0}>
+        <box flexDirection="column" gap={0} paddingLeft={4}>
           <box flexDirection="row" gap={1}>
             <text fg={blockColor(block)}>{`${statusMark(block.status)} ${block.title ?? "tool"}`}</text>
             <For
@@ -1610,7 +1617,7 @@ export function App(props: AppProps) {
     }
     if (block.kind === "reasoning") {
       return (
-        <box flexDirection="column" gap={0}>
+        <box flexDirection="column" gap={0} paddingLeft={4}>
           <box flexDirection="row" gap={1}>
             <text fg={theme.warning}>+</text>
             <text fg={theme.warning}>Thought</text>
@@ -1634,7 +1641,7 @@ export function App(props: AppProps) {
     }
     if (block.kind === "system") {
       return (
-        <box flexDirection="column" gap={0}>
+        <box flexDirection="column" gap={0} paddingLeft={4}>
           <text fg={block.tone === "error" ? theme.error : theme.textMuted}>{block.title ?? "System"}</text>
           <For each={textLines(block.text)}>
             {(line) => (
@@ -1647,7 +1654,7 @@ export function App(props: AppProps) {
       )
     }
     return (
-      <box flexDirection="column" gap={0}>
+      <box flexDirection="column" gap={0} paddingLeft={4}>
         <For each={textLines(block.text)}>
           {(line) => (
             <text fg={theme.text} wrapMode="word">
@@ -1656,6 +1663,7 @@ export function App(props: AppProps) {
           )}
         </For>
         <box flexDirection="row" gap={1} alignItems="center">
+          <text fg={blockColor(block)}>{statusMark(block.status)}</text>
           <text fg={theme.textMuted}>{meta()}</text>
         </box>
       </box>
@@ -1679,8 +1687,7 @@ export function App(props: AppProps) {
               <text fg={theme.textMuted}>{`lavocode ${VERSION}${status() === "Ready" ? "" : ` · ${status()}`}`}</text>
             </box>
             <box height={1} />
-            <box width="100%" flexDirection="row">
-              <box width={Math.max(0, cardLeft() - 1)} />
+            <box width="100%" flexShrink={0} flexDirection="row" paddingLeft={2} paddingRight={2}>
               <For each={one(overlay() ? undefined : true)}>{() => <Composer />}</For>
             </box>
           </box>
@@ -1690,17 +1697,27 @@ export function App(props: AppProps) {
       <For each={one(blocks().length > 0 || busy() ? true : undefined)}>
         {() => (
           <box flexGrow={1} flexDirection="column">
-            <box flexGrow={1} flexDirection="row" paddingLeft={1} paddingRight={1}>
-              <box flexGrow={1} flexDirection="column" gap={1}>
+            <box flexGrow={1} minHeight={0} flexDirection="row" paddingLeft={1} paddingRight={1}>
+              <box flexGrow={1} minHeight={0} flexDirection="column">
                 <scrollbox
                   ref={(element) => {
                     scrollRef = element ?? undefined
                   }}
                   flexGrow={1}
+                  minHeight={0}
                   paddingLeft={1}
                   paddingRight={1}
+                  verticalScrollbarOptions={{ visible: false }}
+                  horizontalScrollbarOptions={{ visible: false }}
                 >
-                  <For each={blocks()}>{(block) => <MessageBlock block={block} />}</For>
+                  <For each={blocks()}>
+                    {(block) => (
+                      <>
+                        <MessageBlock block={block} />
+                        <box height={1} />
+                      </>
+                    )}
+                  </For>
                   <For each={one(busy() && blocks().length === 0 ? true : undefined)}>
                     {() => (
                       <box flexDirection="row" gap={1}>
@@ -1711,10 +1728,6 @@ export function App(props: AppProps) {
                     )}
                   </For>
                 </scrollbox>
-                <box width="100%" flexDirection="row">
-                  <box width={Math.max(0, cardLeft() - 1)} />
-                  <For each={one(overlay() ? undefined : true)}>{() => <Composer />}</For>
-                </box>
               </box>
 
               <For each={showSidebar() ? [true] : []}>
@@ -1760,7 +1773,14 @@ export function App(props: AppProps) {
               </For>
             </box>
 
-            <box height={1} flexDirection="row" alignItems="center" gap={1} padding={1}>
+            <box width="100%" flexShrink={0} flexDirection="row" paddingLeft={2} paddingRight={2}>
+              <For each={one(overlay() ? undefined : true)}>{() => <Composer />}</For>
+            </box>
+
+            <box height={1} flexDirection="row" alignItems="center" gap={1} paddingLeft={2}>
+              <For each={one(busy() ? true : undefined)}>
+                {() => <text fg={theme.accent}>{nucleusFrame(tick())}</text>}
+              </For>
               <text fg={status() === "Ready" ? theme.textMuted : theme.accent}>{footerText()}</text>
             </box>
           </box>

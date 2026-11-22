@@ -101,7 +101,8 @@ export class SessionRunner {
         createdAt: now,
       })
       if (session.title === "New session") {
-        this.store.updateSession({ ...session, title: prompt.slice(0, 60), status: "running" })
+        const title = prompt.replace(/\s+/g, " ").trim().slice(0, 60)
+        this.store.updateSession({ ...session, title, status: "running" })
       } else {
         this.store.updateSession({ ...session, status: "running" })
       }
