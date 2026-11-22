@@ -1,7 +1,12 @@
 export async function* sseLines(response: Response, signal?: AbortSignal): AsyncGenerator<string> {
   if (!response.body) throw new Error("Response has no body")
   const reader = response.body.getReader()
-  const onAbort = () => void reader.cancel()
+  const onAbort = () => {
+    // Cancelling a fetch body can reject with AbortError after this generator has
+    // already been closed. Swallow it here so Bun does not print a DOMException
+    // dump over the full-screen TUI during `esc` interrupts.
+    void reader.cancel().catch(() => {})
+  }
   signal?.addEventListener("abort", onAbort, { once: true })
   const decoder = new TextDecoder()
   let buffer = ""
@@ -18,8 +23,14 @@ export async function* sseLines(response: Response, signal?: AbortSignal): Async
         }
       }
     }
+  } catch (error) {
+    if (!signal?.aborted && !(error instanceof Error && error.name === "AbortError")) throw error
   } finally {
     signal?.removeEventListener("abort", onAbort)
-    reader.releaseLock()
+    try {
+      reader.releaseLock()
+    } catch {
+      // The stream may already be released after an abort.
+    }
   }
 }

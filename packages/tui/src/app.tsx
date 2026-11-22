@@ -158,6 +158,21 @@ function estimateTokens(text: string): number {
   return Math.max(0, Math.round(text.length / 4))
 }
 
+function throughput(block: Block): string | undefined {
+  if (block.outputTokens === undefined || !block.startedAt || !block.finishedAt) return undefined
+  const seconds = (block.finishedAt - block.startedAt) / 1000
+  if (seconds <= 0) return undefined
+  return `${(block.outputTokens / seconds).toFixed(1)} tok/s`
+}
+
+// A clean, custom monochrome wordmark. Each glyph is 5x3 with a one-column
+// gap, so the header keeps OpenCode's proportions without reusing its logo.
+const WORDMARK = [
+  "█.... .███. █...█ █████ .████ █████ ████. █████",
+  "█.... █...█ █...█ █...█ █.... █...█ █...█ █....",
+  "█████ █...█ .███. █████ .████ █████ ████. █████",
+]
+
 function formatSessionDate(session: Session): string {
   const date = new Date(session.createdAt)
   if (Number.isNaN(date.getTime())) return "new session"
@@ -350,12 +365,12 @@ export function App(props: AppProps) {
   const filteredOptions = createMemo(() => {
     const query = overlayQuery().trim().toLowerCase()
     const source = options()
-    if (!query) return source.slice(0, 12)
+    if (!query) return source.slice(0, 5)
     return source
       .filter((option) =>
         `${option.label} ${option.hint ?? ""} ${option.value} ${option.section ?? ""}`.toLowerCase().includes(query),
       )
-      .slice(0, 12)
+      .slice(0, 5)
   })
   const optionSections = createMemo(() => {
     const sections: Array<{ name: string; options: Option[] }> = []
@@ -367,17 +382,23 @@ export function App(props: AppProps) {
     }
     return sections
   })
+  const cardWidth = createMemo(() => Math.max(40, Math.min(74, dimensions().width - (showSidebar() ? 46 : 10))))
   const promptHeight = createMemo(() => {
-    const width = Math.max(28, dimensions().width - (showSidebar() ? 48 : 12))
+    const width = Math.max(28, cardWidth() - 6)
     const lines = textLines(promptText()).reduce(
       (total, line) => total + Math.max(1, Math.ceil(line.length / width)),
       0,
     )
-    return Math.max(2, Math.min(8, lines + 1))
+    return Math.max(1, Math.min(6, lines))
   })
-  const overlayWidth = createMemo(() => Math.max(52, Math.min(84, dimensions().width - 24)))
-  const overlayLeft = createMemo(() => Math.max(2, Math.floor((dimensions().width - overlayWidth()) / 2)))
-  const composerWidth = createMemo(() => Math.max(40, Math.min(94, dimensions().width - (showSidebar() ? 48 : 10))))
+  const cardLeft = createMemo(() => Math.max(1, Math.floor((dimensions().width - cardWidth()) / 2)))
+  const cardTop = createMemo(() => {
+    if (blocks().length === 0 && !busy()) return Math.max(1, Math.floor(dimensions().height / 2) + 2)
+    return Math.max(1, dimensions().height - (promptHeight() + 7))
+  })
+  const overlayWidth = cardWidth
+  const overlayLeft = cardLeft
+  const overlayTop = () => Math.max(1, Math.min(cardTop(), dimensions().height - overlayHeight() - 1))
 
   createEffect(() => {
     blocks()
@@ -1365,7 +1386,7 @@ export function App(props: AppProps) {
     if (current.kind === "permission") return 16
     if (current.kind === "connect" || current.kind === "input") return 12
     if (current.kind === "confirm") return 11
-    return Math.max(12, Math.min(24, 8 + filteredOptions().length * 2))
+    return Math.max(10, Math.min(18, 8 + filteredOptions().length * 2))
   }
 
   const overlayTitle = () => {
@@ -1390,9 +1411,19 @@ export function App(props: AppProps) {
     return "Search"
   }
 
+  const footerText = () => {
+    const parts = [status()]
+    if (busy()) parts.push("esc interrupt")
+    parts.push(`${contextTokens()} tokens`, "ctrl+p commands")
+    return parts.join(" · ")
+  }
+
   const Composer = () => (
-    <box width={composerWidth()} flexDirection="column">
-      <box flexDirection="row" gap={1}>
+    <box width={cardWidth()} flexDirection="column">
+      <box height={1} flexDirection="row">
+        <text fg={theme.borderStrong}>┃</text>
+      </box>
+      <box flexDirection="row" gap={2}>
         <text fg={theme.borderStrong}>┃</text>
         <textarea
           ref={(element) => {
@@ -1402,7 +1433,7 @@ export function App(props: AppProps) {
           focused={!overlay()}
           height={promptHeight()}
           wrapMode="word"
-          placeholder="Ask anything…"
+          placeholder={'Ask anything… "Fix broken tests"'}
           placeholderColor={theme.textFaint}
           textColor={theme.text}
           backgroundColor={theme.background}
@@ -1417,25 +1448,41 @@ export function App(props: AppProps) {
           }}
         />
       </box>
-      <box flexDirection="row">
-        <text fg={theme.borderStrong}>╹</text>
-        <text fg={theme.border}>{"▀".repeat(Math.max(8, composerWidth() - 2))}</text>
+      <box height={1} flexDirection="row">
+        <text fg={theme.borderStrong}>┃</text>
       </box>
       <box height={1} flexDirection="row" gap={2} alignItems="center">
+        <text fg={theme.borderStrong}>┃</text>
         <text fg={theme.accent}>{mode()}</text>
+        <text fg={theme.textFaint}>·</text>
         <text fg={theme.textMuted}>{modelName(modelId())}</text>
         <For each={one(promptText().startsWith("!") ? true : undefined)}>
-          {() => <text fg={theme.text}>shell</text>}
+          {() => <text fg={theme.textFaint}>· shell</text>}
         </For>
         <For each={one(busy() ? true : undefined)}>
-          {() => <text fg={theme.textFaint}>{nucleusFrame(tick())}</text>}
+          {() => <text fg={theme.textFaint}>· {nucleusFrame(tick())}</text>}
         </For>
+      </box>
+      <box flexDirection="row">
+        <text fg={theme.borderStrong}>╹</text>
+        <text fg={theme.border}>{"▀".repeat(Math.max(8, cardWidth() - 2))}</text>
+      </box>
+      <box height={1} flexDirection="row" justifyContent="space-between">
+        <text fg={theme.textFaint}>{props.projectPath}</text>
+        <text fg={theme.textFaint}>shift+tab agents · ctrl+p commands</text>
       </box>
     </box>
   )
 
   const MessageBlock = (item: { block: Block }) => {
     const block = item.block
+    const meta = () => {
+      const parts = [mode(), modelName(block.modelId ?? modelId())]
+      if (block.finishedAt && block.startedAt) parts.push(formatElapsed(block.finishedAt - block.startedAt))
+      const rate = throughput(block)
+      if (rate) parts.push(rate)
+      return parts.join(" · ")
+    }
     if (block.kind === "user") {
       return (
         <box flexDirection="row" gap={1}>
@@ -1524,25 +1571,8 @@ export function App(props: AppProps) {
             </text>
           )}
         </For>
-        <box flexDirection="row" gap={1}>
-          <text fg={theme.textMuted}>{mode()}</text>
-          <text fg={theme.textMuted}>{modelName(block.modelId ?? modelId())}</text>
-          <For
-            each={one(
-              block.finishedAt && block.startedAt ? formatElapsed(block.finishedAt - block.startedAt) : undefined,
-            )}
-          >
-            {(value) => <text fg={theme.textFaint}>{value}</text>}
-          </For>
-          <For
-            each={one(
-              block.outputTokens !== undefined || block.inputTokens !== undefined
-                ? `↑${block.inputTokens ?? 0} ↓${block.outputTokens ?? 0}`
-                : undefined,
-            )}
-          >
-            {(value) => <text fg={theme.textFaint}>{value}</text>}
-          </For>
+        <box flexDirection="row" gap={1} alignItems="center">
+          <text fg={theme.textMuted}>{meta()}</text>
           <For each={one(block.status === "streaming" && busy() ? nucleusFrame(tick()) : undefined)}>
             {(frame) => <text fg={theme.accent}>{frame}</text>}
           </For>
@@ -1555,21 +1585,23 @@ export function App(props: AppProps) {
     <box width="100%" height="100%" backgroundColor={theme.background} flexDirection="column">
       <For each={one(blocks().length === 0 && !busy() ? true : undefined)}>
         {() => (
-          <box flexGrow={1} flexDirection="column" alignItems="center" justifyContent="center" gap={1}>
+          <box flexGrow={1} flexDirection="column">
+            <box height={Math.max(1, cardTop() - 9)} />
             <box flexDirection="column" alignItems="center">
-              <text fg={theme.accent}>▄</text>
-              <text fg={theme.accent}>█▀▀█ █▀▀█ █▀▀█ █▀▀▄ █▀▀▀ █▀▀█ █▀▀█ █▀▀█</text>
-              <text fg={theme.accent}>█ █ █ █ █▀▀▀ █ █ █ █ █ █ █ █▀▀▀</text>
-              <text fg={theme.accent}>▀▀▀▀ █▀▀▀ ▀▀▀▀ ▀▀▀▀ ▀▀▀▀ ▀▀▀▀ ▀▀▀▀ ▀▀▀▀</text>
+              <text fg={theme.textFaint}>▄</text>
+              <For each={WORDMARK}>{(line) => <text fg={theme.accent}>{line}</text>}</For>
             </box>
-            <text fg={theme.textFaint}>● • · · ·</text>
-            <text fg={theme.textMuted}>lavocode {VERSION}</text>
             <box height={1} />
-            <Composer />
-            <box height={1} flexDirection="row" gap={2}>
-              <text fg={theme.textFaint}>{props.projectPath}</text>
-              <text fg={theme.textFaint}>shift+tab agents</text>
-              <text fg={theme.textFaint}>ctrl+p commands</text>
+            <box height={1} flexDirection="row" justifyContent="center">
+              <text fg={theme.textFaint}>● • · · ·</text>
+            </box>
+            <box height={1} flexDirection="row" justifyContent="center">
+              <text fg={theme.textMuted}>{`lavocode ${VERSION}${status() === "Ready" ? "" : ` · ${status()}`}`}</text>
+            </box>
+            <box height={1} />
+            <box width="100%" flexDirection="row">
+              <box width={Math.max(0, cardLeft() - 1)} />
+              <For each={one(overlay() ? undefined : true)}>{() => <Composer />}</For>
             </box>
           </box>
         )}
@@ -1579,12 +1611,11 @@ export function App(props: AppProps) {
         {() => (
           <box flexGrow={1} flexDirection="column">
             <box height={1} flexDirection="row" gap={1} alignItems="center" padding={1}>
-              <For each={one(busy() ? nucleusFrame(tick()) : undefined)}>
-                {(frame) => <text fg={theme.accent}>{frame}</text>}
-              </For>
+              <text fg={busy() ? theme.accent : theme.textMuted}>{busy() ? nucleusFrame(tick()) : "•"}</text>
               <text fg={theme.text}>{session().title}</text>
-              <text fg={theme.textFaint}>{shortId(sessionId())}</text>
+              <box flexGrow={1} />
               <text fg={theme.textFaint}>{formatElapsed(elapsed())}</text>
+              <text fg={theme.textFaint}>+</text>
             </box>
 
             <box flexGrow={1} flexDirection="row" padding={1}>
@@ -1607,27 +1638,38 @@ export function App(props: AppProps) {
                     )}
                   </For>
                 </scrollbox>
-                <Composer />
+                <box width="100%" flexDirection="row">
+                  <box width={Math.max(0, cardLeft() - 1)} />
+                  <For each={one(overlay() ? undefined : true)}>{() => <Composer />}</For>
+                </box>
               </box>
 
               <For each={showSidebar() ? [true] : []}>
                 {() => (
-                  <box width={36} padding={1} flexDirection="column" gap={0}>
+                  <box width={34} padding={1} flexDirection="column" gap={0}>
                     <text fg={theme.text}>{session().title}</text>
                     <text fg={theme.textFaint}>{formatSessionDate(session())}</text>
-                    <text fg={theme.text}>Context</text>
-                    <text fg={theme.textMuted}>{`${contextTokens().toLocaleString()} tokens`}</text>
-                    <text
-                      fg={theme.textFaint}
-                    >{`${Math.min(100, Math.round((contextTokens() / 200000) * 100))}% used`}</text>
+                    <box height={1} />
+                    <text fg={theme.textMuted}>Context</text>
+                    <text fg={theme.text}>{`${contextTokens().toLocaleString()} tokens`}</text>
+                    <text fg={theme.textFaint}>
+                      {`${Math.min(100, Math.round((contextTokens() / 200000) * 100))}% used`}
+                    </text>
+                    <box height={1} />
                     <text fg={theme.text}>Getting started</text>
-                    <text fg={theme.textMuted}>Lavocode includes free models so you can start immediately.</text>
-                    <text fg={theme.textMuted}>Connect from free, BYOK, or local providers.</text>
+                    <text fg={theme.textMuted} wrapMode="word">
+                      Lavocode includes free models so you can start immediately.
+                    </text>
+                    <text fg={theme.textMuted} wrapMode="word">
+                      Connect from free, BYOK, or local providers.
+                    </text>
                     <text fg={theme.textMuted}>Connect provider /connect</text>
+                    <box height={1} />
                     <text fg={theme.text}>Session</text>
                     <text fg={theme.textMuted}>{`agent  ${agentId()}`}</text>
                     <text fg={theme.textMuted}>{`model  ${modelName(modelId())}`}</text>
                     <text fg={theme.textMuted}>{`mode   ${mode()}`}</text>
+                    <box height={1} />
                     <text fg={theme.text}>Tools</text>
                     <For
                       each={
@@ -1647,37 +1689,33 @@ export function App(props: AppProps) {
               </For>
             </box>
 
-            <box height={1} flexDirection="row" alignItems="center" gap={2} padding={1}>
+            <box height={1} flexDirection="row" alignItems="center" gap={1} padding={1}>
               <For each={one(busy() ? nucleusFrame(tick()) : undefined)}>
                 {(frame) => <text fg={theme.accent}>{frame}</text>}
               </For>
-              <text fg={busy() ? theme.text : theme.textMuted}>{status()}</text>
-              <For each={one(busy() ? true : undefined)}>{() => <text fg={theme.textFaint}>esc interrupt</text>}</For>
-              <text fg={theme.textFaint}>{`${contextTokens()} tokens`}</text>
-              <text fg={theme.textFaint}>ctrl+p commands</text>
+              <text fg={status() === "Ready" ? theme.textMuted : theme.text}>{footerText()}</text>
             </box>
           </box>
         )}
       </For>
 
-      <For each={one(blocks().length === 0 && !busy() ? true : undefined)}>
-        {() => (
-          <box height={1} flexDirection="row" justifyContent="space-between" padding={1}>
-            <text fg={theme.textFaint}>{props.projectPath}</text>
-            <text fg={theme.textMuted}>{status()}</text>
-            <text fg={theme.textFaint}>{VERSION}</text>
-          </box>
-        )}
-      </For>
+      <box
+        position="absolute"
+        left={Math.max(1, dimensions().width - VERSION.length - 2)}
+        top={Math.max(1, dimensions().height - 1)}
+        height={1}
+      >
+        <text fg={theme.textFaint}>{VERSION}</text>
+      </box>
 
       <For each={mentions().length > 0 ? [true] : []}>
         {() => (
           <box
             position="absolute"
-            left={Math.floor(dimensions().width * 0.1)}
-            top={Math.max(2, dimensions().height - promptHeight() - mentions().length - 6)}
-            width={Math.min(70, dimensions().width - 16)}
-            height={Math.min(mentions().length + 4, 12)}
+            left={Math.max(1, cardLeft() - 1)}
+            top={Math.max(1, cardTop() - mentions().length - 7)}
+            width={cardWidth()}
+            height={Math.min(mentions().length + 6, 12)}
             backgroundColor={theme.surfaceRaised}
             border
             borderColor={theme.borderStrong}
@@ -1707,10 +1745,13 @@ export function App(props: AppProps) {
           <box
             position="absolute"
             left={overlayLeft()}
-            top={Math.max(1, Math.floor((dimensions().height - overlayHeight()) / 2))}
+            top={overlayTop()}
             width={overlayWidth()}
-            height={overlayHeight()}
-            backgroundColor={theme.surfaceRaised}
+            height={Math.min(
+              Math.max(overlayHeight(), promptHeight() + 6),
+              Math.max(8, dimensions().height - overlayTop() - 1),
+            )}
+            backgroundColor={theme.background}
             border
             borderColor={theme.borderStrong}
             padding={1}

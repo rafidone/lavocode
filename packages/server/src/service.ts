@@ -486,6 +486,9 @@ export async function startService(options: ServiceOptions = {}): Promise<Lavoco
   const server = Bun.serve({
     hostname: host,
     port: options.port ?? 0,
+    // Event streams are intentionally long-lived. Bun's 10s default idle
+    // timeout used to print warnings straight over the fullscreen TUI.
+    idleTimeout: 0,
     async fetch(request) {
       const url = new URL(request.url)
       if (!authorize(request, token)) return errorResponse("Unauthorized", 401)
