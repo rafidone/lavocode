@@ -1,4 +1,5 @@
-import { redactText } from "@lavocode/util"
+import { relative, resolve } from "node:path"
+import { redactText, resolveWithin, toPosix } from "@lavocode/util"
 import { z } from "zod"
 import type { ToolDefinition } from "./types.js"
 
@@ -15,9 +16,15 @@ export const bashTool: ToolDefinition<typeof BashInput> = {
   label: "Bash",
   description: "Run a shell command with timeout and cancellation.",
   schema: BashInput,
-  pattern: (input) => `bash(${input.command.trim()})`,
+  pattern: (input, ctx) => {
+    const command = input.command.trim()
+    if (!input.cwd) return `bash(${command})`
+    const root = resolve(ctx?.root ?? process.cwd())
+    const cwd = resolveWithin(root, input.cwd)
+    return `bash(${command} in ${toPosix(relative(root, cwd)) || "."})`
+  },
   async execute(input, ctx) {
-    const cwd = input.cwd ? (await import("node:path")).resolve(ctx.root, input.cwd) : ctx.root
+    const cwd = resolveWithin(ctx.root, input.cwd ?? ".")
     const controller = new AbortController()
     const timeout = setTimeout(() => controller.abort(), input.timeoutMs)
     const onAbort = () => controller.abort()

@@ -22,6 +22,15 @@ describe("schemas", () => {
     expect(Event.parse(event)).toEqual(event)
   })
 
+  test("reasoning delta event round trip", () => {
+    const event: Event = {
+      type: "reasoning.delta",
+      sessionId: "ses_test",
+      text: "Comparing approaches",
+    }
+    expect(Event.parse(event)).toEqual(event)
+  })
+
   test("session requires a mode", () => {
     expect(() =>
       Session.parse({

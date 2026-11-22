@@ -11,6 +11,7 @@ import {
   executeTool,
   globTool,
   grepTool,
+  openAIToolDefinitions,
   parsePatch,
   readTool,
   writeTool,
@@ -102,5 +103,86 @@ describe("permission-gated execution", () => {
     expect(result.ok).toBe(false)
     expect(result.result).toBe("Permission denied")
     expect(await Bun.file(join(dir, "src", "plan.ts")).exists()).toBe(false)
+  })
+})
+
+describe("provider-facing tool schemas", () => {
+  test("advertises primitive types and required fields", () => {
+    const definitions = openAIToolDefinitions("build")
+    const parameters = (name: string) => {
+      const definition = definitions.find((item) => item.name === name)
+      if (!definition) throw new Error(`Missing tool definition: ${name}`)
+      return definition.parameters
+    }
+
+    expect(parameters("read")).toEqual({
+      type: "object",
+      properties: {
+        path: { type: "string", description: "path" },
+        offset: { type: "number", description: "offset" },
+        limit: { type: "number", description: "limit" },
+      },
+      required: ["path"],
+    })
+
+    const bash = parameters("bash")
+    expect(bash.properties["command"]?.type).toBe("string")
+    expect(bash.properties["cwd"]?.type).toBe("string")
+    expect(bash.properties["timeoutMs"]?.type).toBe("number")
+    expect(bash.required).toEqual(["command"])
+
+    const patch = parameters("apply_patch")
+    expect(patch.properties["patch"]?.type).toBe("string")
+    expect(patch.required).toEqual(["patch"])
+  })
+})
+
+describe("workspace-safe cwd", () => {
+  test("rejects bash cwd escapes and shows the resolved relative cwd in the pattern", async () => {
+    const { ctx, dir } = await setup()
+    const pattern = bashTool.pattern({ command: "pwd", cwd: "src/../src", timeoutMs: 120000 }, ctx)
+    expect(pattern).toBe("bash(pwd in src)")
+
+    const escaped = await executeTool(bashTool, { command: "pwd", cwd: "../outside", timeoutMs: 120000 }, ctx)
+    expect(escaped.ok).toBe(false)
+    expect(escaped.result).toContain("Path escapes workspace")
+
+    const inside = await executeTool(bashTool, { command: "pwd", cwd: "src", timeoutMs: 120000 }, ctx)
+    expect(inside.result).toContain(join(dir, "src"))
+  })
+})
+
+describe("apply_patch file operations", () => {
+  test("adds, updates, and deletes files from one patch", async () => {
+    const { ctx, dir } = await setup()
+    await writeFile(join(dir, "src", "old.ts"), "delete me\n")
+    const patch = `*** Begin Patch
+*** Add File: src/new.ts
++export const added = true
+*** Update File: src/a.ts
+@@
+-const value = 1
++const value = 9
+*** Delete File: src/old.ts
+*** End Patch`
+
+    expect(applyPatchTool.pattern({ patch }, ctx)).toBe("apply_patch(src/new.ts, src/a.ts, src/old.ts)")
+    const result = await executeTool(applyPatchTool, { patch }, ctx)
+    expect(result.ok).toBe(true)
+    expect(await Bun.file(join(dir, "src", "new.ts")).text()).toBe("export const added = true")
+    expect(await Bun.file(join(dir, "src", "a.ts")).text()).toContain("const value = 9")
+    expect(await Bun.file(join(dir, "src", "old.ts")).exists()).toBe(false)
+  })
+
+  test("rejects patch paths that escape the workspace", async () => {
+    const { ctx, dir } = await setup()
+    const patch = `*** Begin Patch
+*** Add File: ../escape.ts
++oops
+*** End Patch`
+    const result = await executeTool(applyPatchTool, { patch }, ctx)
+    expect(result.ok).toBe(false)
+    expect(result.result).toContain("Path escapes workspace")
+    expect(await Bun.file(join(dir, "..", "escape.ts")).exists()).toBe(false)
   })
 })

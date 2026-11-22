@@ -48,50 +48,57 @@
                   "type": "object",
                   "properties": {
                     "$schema": {
-                      "type": "object"
+                      "type": "string"
                     },
                     "version": {
-                      "type": "object"
+                      "type": "number",
+                      "enum": [
+                        1
+                      ]
                     },
                     "defaultModel": {
-                      "type": "object"
+                      "type": "string"
                     },
                     "theme": {
-                      "type": "object"
+                      "type": "string"
                     },
                     "telemetry": {
-                      "type": "object"
+                      "type": "boolean"
                     },
                     "installId": {
-                      "type": "object"
+                      "type": "string"
                     },
                     "gatewayURL": {
-                      "type": "object"
+                      "type": "string"
                     },
                     "providers": {
                       "type": "object"
                     },
                     "permissions": {
-                      "type": "object"
+                      "type": "object",
+                      "properties": {
+                        "default": {
+                          "type": "string",
+                          "enum": [
+                            "allow",
+                            "ask",
+                            "deny"
+                          ]
+                        },
+                        "rules": {
+                          "type": "object"
+                        }
+                      },
+                      "required": []
                     },
                     "maxSteps": {
-                      "type": "object"
+                      "type": "number"
                     },
                     "permissionTimeoutMs": {
-                      "type": "object"
+                      "type": "number"
                     }
                   },
-                  "required": [
-                    "version",
-                    "defaultModel",
-                    "theme",
-                    "telemetry",
-                    "gatewayURL",
-                    "providers",
-                    "permissions",
-                    "maxSteps",
-                    "permissionTimeoutMs"
-                  ]
+                  "required": []
                 }
               }
             }
@@ -110,50 +117,57 @@
                   "type": "object",
                   "properties": {
                     "$schema": {
-                      "type": "object"
+                      "type": "string"
                     },
                     "version": {
-                      "type": "object"
+                      "type": "number",
+                      "enum": [
+                        1
+                      ]
                     },
                     "defaultModel": {
-                      "type": "object"
+                      "type": "string"
                     },
                     "theme": {
-                      "type": "object"
+                      "type": "string"
                     },
                     "telemetry": {
-                      "type": "object"
+                      "type": "boolean"
                     },
                     "installId": {
-                      "type": "object"
+                      "type": "string"
                     },
                     "gatewayURL": {
-                      "type": "object"
+                      "type": "string"
                     },
                     "providers": {
                       "type": "object"
                     },
                     "permissions": {
-                      "type": "object"
+                      "type": "object",
+                      "properties": {
+                        "default": {
+                          "type": "string",
+                          "enum": [
+                            "allow",
+                            "ask",
+                            "deny"
+                          ]
+                        },
+                        "rules": {
+                          "type": "object"
+                        }
+                      },
+                      "required": []
                     },
                     "maxSteps": {
-                      "type": "object"
+                      "type": "number"
                     },
                     "permissionTimeoutMs": {
-                      "type": "object"
+                      "type": "number"
                     }
                   },
-                  "required": [
-                    "version",
-                    "defaultModel",
-                    "theme",
-                    "telemetry",
-                    "gatewayURL",
-                    "providers",
-                    "permissions",
-                    "maxSteps",
-                    "permissionTimeoutMs"
-                  ]
+                  "required": []
                 }
               }
             }
@@ -167,50 +181,57 @@
                 "type": "object",
                 "properties": {
                   "$schema": {
-                    "type": "object"
+                    "type": "string"
                   },
                   "version": {
-                    "type": "object"
+                    "type": "number",
+                    "enum": [
+                      1
+                    ]
                   },
                   "defaultModel": {
-                    "type": "object"
+                    "type": "string"
                   },
                   "theme": {
-                    "type": "object"
+                    "type": "string"
                   },
                   "telemetry": {
-                    "type": "object"
+                    "type": "boolean"
                   },
                   "installId": {
-                    "type": "object"
+                    "type": "string"
                   },
                   "gatewayURL": {
-                    "type": "object"
+                    "type": "string"
                   },
                   "providers": {
                     "type": "object"
                   },
                   "permissions": {
-                    "type": "object"
+                    "type": "object",
+                    "properties": {
+                      "default": {
+                        "type": "string",
+                        "enum": [
+                          "allow",
+                          "ask",
+                          "deny"
+                        ]
+                      },
+                      "rules": {
+                        "type": "object"
+                      }
+                    },
+                    "required": []
                   },
                   "maxSteps": {
-                    "type": "object"
+                    "type": "number"
                   },
                   "permissionTimeoutMs": {
-                    "type": "object"
+                    "type": "number"
                   }
                 },
-                "required": [
-                  "version",
-                  "defaultModel",
-                  "theme",
-                  "telemetry",
-                  "gatewayURL",
-                  "providers",
-                  "permissions",
-                  "maxSteps",
-                  "permissionTimeoutMs"
-                ]
+                "required": []
               }
             }
           }
@@ -369,7 +390,32 @@
               }
             }
           }
-        }
+        },
+        "parameters": [
+          {
+            "name": "projectPath",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "all",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "boolean"
+                },
+                {
+                  "type": "object"
+                }
+              ]
+            }
+          }
+        ]
       }
     },
     "/session/{id}": {
@@ -458,7 +504,7 @@
                             ]
                           },
                           "parentId": {
-                            "type": "object"
+                            "type": "string"
                           },
                           "createdAt": {
                             "type": "number"
@@ -499,7 +545,7 @@
                             "type": "string"
                           },
                           "toolCallId": {
-                            "type": "object"
+                            "type": "string"
                           },
                           "metadata": {
                             "type": "object"
@@ -514,7 +560,6 @@
                           "type",
                           "text",
                           "toolCallId",
-                          "metadata",
                           "createdAt"
                         ]
                       }
@@ -562,13 +607,20 @@
                             "type": "object"
                           },
                           "status": {
-                            "type": "object"
+                            "type": "string",
+                            "enum": [
+                              "pending",
+                              "running",
+                              "completed",
+                              "denied",
+                              "error"
+                            ]
                           },
                           "createdAt": {
                             "type": "number"
                           },
                           "finishedAt": {
-                            "type": "object"
+                            "type": "number"
                           }
                         },
                         "required": [
@@ -578,9 +630,7 @@
                           "tool",
                           "label",
                           "args",
-                          "status",
-                          "createdAt",
-                          "finishedAt"
+                          "createdAt"
                         ]
                       }
                     }
@@ -675,22 +725,137 @@
                     "type": "string"
                   },
                   "agentId": {
-                    "type": "object"
+                    "type": "string"
                   },
                   "mode": {
-                    "type": "object"
+                    "type": "string",
+                    "enum": [
+                      "build",
+                      "plan"
+                    ]
                   },
                   "modelId": {
-                    "type": "object"
+                    "type": "string"
                   },
                   "idempotencyKey": {
-                    "type": "object"
+                    "type": "string"
                   }
                 },
                 "required": [
-                  "text",
-                  "agentId"
+                  "text"
                 ]
+              }
+            }
+          }
+        }
+      }
+    },
+    "/session/{id}/rename": {
+      "post": {
+        "operationId": "sessionRename",
+        "summary": "Rename a session",
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "id": {
+                      "type": "string"
+                    },
+                    "projectId": {
+                      "type": "string"
+                    },
+                    "title": {
+                      "type": "string"
+                    },
+                    "agentId": {
+                      "type": "string"
+                    },
+                    "mode": {
+                      "type": "string",
+                      "enum": [
+                        "build",
+                        "plan"
+                      ]
+                    },
+                    "status": {
+                      "type": "string",
+                      "enum": [
+                        "idle",
+                        "running",
+                        "interrupted",
+                        "error"
+                      ]
+                    },
+                    "modelId": {
+                      "type": "string"
+                    },
+                    "createdAt": {
+                      "type": "number"
+                    },
+                    "updatedAt": {
+                      "type": "number"
+                    }
+                  },
+                  "required": [
+                    "id",
+                    "projectId",
+                    "title",
+                    "agentId",
+                    "mode",
+                    "status",
+                    "modelId",
+                    "createdAt",
+                    "updatedAt"
+                  ]
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "title": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "title"
+                ]
+              }
+            }
+          }
+        }
+      }
+    },
+    "/session/{id}/delete": {
+      "post": {
+        "operationId": "sessionDelete",
+        "summary": "Delete a session",
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "ok": {
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "ok"
+                  ]
+                }
               }
             }
           }
@@ -991,12 +1156,11 @@
                     ]
                   },
                   "remember": {
-                    "type": "object"
+                    "type": "boolean"
                   }
                 },
                 "required": [
-                  "decision",
-                  "remember"
+                  "decision"
                 ]
               }
             }
@@ -1040,26 +1204,128 @@
                         "type": "number"
                       },
                       "tools": {
-                        "type": "object"
+                        "type": "boolean"
                       },
                       "reasoning": {
-                        "type": "object"
+                        "type": "boolean"
                       },
                       "costTier": {
-                        "type": "object"
+                        "type": "string",
+                        "enum": [
+                          "free",
+                          "paid",
+                          "local"
+                        ]
                       }
                     },
                     "required": [
                       "id",
                       "provider",
                       "name",
-                      "contextWindow",
-                      "tools",
-                      "reasoning",
-                      "costTier"
+                      "contextWindow"
                     ]
                   }
                 }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/agents": {
+      "get": {
+        "operationId": "agents",
+        "summary": "List built-in agents",
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "id": {
+                        "type": "string"
+                      },
+                      "name": {
+                        "type": "string"
+                      },
+                      "description": {
+                        "type": "string"
+                      },
+                      "mode": {
+                        "type": "string",
+                        "enum": [
+                          "primary",
+                          "subagent"
+                        ]
+                      }
+                    },
+                    "required": [
+                      "id",
+                      "name",
+                      "description",
+                      "mode"
+                    ]
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/shell": {
+      "post": {
+        "operationId": "shell",
+        "summary": "Run a shell command in a project directory",
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "ok": {
+                      "type": "boolean"
+                    },
+                    "output": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "ok",
+                    "output"
+                  ]
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "path": {
+                    "type": "string"
+                  },
+                  "command": {
+                    "type": "string"
+                  },
+                  "sessionId": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "path",
+                  "command"
+                ]
               }
             }
           }
@@ -1079,50 +1345,57 @@
                   "type": "object",
                   "properties": {
                     "$schema": {
-                      "type": "object"
+                      "type": "string"
                     },
                     "version": {
-                      "type": "object"
+                      "type": "number",
+                      "enum": [
+                        1
+                      ]
                     },
                     "defaultModel": {
-                      "type": "object"
+                      "type": "string"
                     },
                     "theme": {
-                      "type": "object"
+                      "type": "string"
                     },
                     "telemetry": {
-                      "type": "object"
+                      "type": "boolean"
                     },
                     "installId": {
-                      "type": "object"
+                      "type": "string"
                     },
                     "gatewayURL": {
-                      "type": "object"
+                      "type": "string"
                     },
                     "providers": {
                       "type": "object"
                     },
                     "permissions": {
-                      "type": "object"
+                      "type": "object",
+                      "properties": {
+                        "default": {
+                          "type": "string",
+                          "enum": [
+                            "allow",
+                            "ask",
+                            "deny"
+                          ]
+                        },
+                        "rules": {
+                          "type": "object"
+                        }
+                      },
+                      "required": []
                     },
                     "maxSteps": {
-                      "type": "object"
+                      "type": "number"
                     },
                     "permissionTimeoutMs": {
-                      "type": "object"
+                      "type": "number"
                     }
                   },
-                  "required": [
-                    "version",
-                    "defaultModel",
-                    "theme",
-                    "telemetry",
-                    "gatewayURL",
-                    "providers",
-                    "permissions",
-                    "maxSteps",
-                    "permissionTimeoutMs"
-                  ]
+                  "required": []
                 }
               }
             }
@@ -1148,10 +1421,10 @@
                     ]
                   },
                   "apiKey": {
-                    "type": "object"
+                    "type": "string"
                   },
                   "baseURL": {
-                    "type": "object"
+                    "type": "string"
                   }
                 },
                 "required": [
@@ -1230,7 +1503,7 @@
           {
             "name": "query",
             "in": "query",
-            "required": true,
+            "required": false,
             "schema": {
               "type": "string"
             }
@@ -1266,7 +1539,7 @@
           {
             "name": "sessionId",
             "in": "query",
-            "required": true,
+            "required": false,
             "schema": {
               "type": "string"
             }
@@ -1284,7 +1557,775 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "type": "object"
+                  "anyOf": [
+                    {
+                      "type": "object",
+                      "properties": {
+                        "type": {
+                          "type": "string",
+                          "enum": [
+                            "session.created"
+                          ]
+                        },
+                        "session": {
+                          "type": "object",
+                          "properties": {
+                            "id": {
+                              "type": "string"
+                            },
+                            "projectId": {
+                              "type": "string"
+                            },
+                            "title": {
+                              "type": "string"
+                            },
+                            "agentId": {
+                              "type": "string"
+                            },
+                            "mode": {
+                              "type": "string",
+                              "enum": [
+                                "build",
+                                "plan"
+                              ]
+                            },
+                            "status": {
+                              "type": "string",
+                              "enum": [
+                                "idle",
+                                "running",
+                                "interrupted",
+                                "error"
+                              ]
+                            },
+                            "modelId": {
+                              "type": "string"
+                            },
+                            "createdAt": {
+                              "type": "number"
+                            },
+                            "updatedAt": {
+                              "type": "number"
+                            }
+                          },
+                          "required": [
+                            "id",
+                            "projectId",
+                            "title",
+                            "agentId",
+                            "mode",
+                            "status",
+                            "modelId",
+                            "createdAt",
+                            "updatedAt"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "type",
+                        "session"
+                      ]
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "type": {
+                          "type": "string",
+                          "enum": [
+                            "session.updated"
+                          ]
+                        },
+                        "session": {
+                          "type": "object",
+                          "properties": {
+                            "id": {
+                              "type": "string"
+                            },
+                            "projectId": {
+                              "type": "string"
+                            },
+                            "title": {
+                              "type": "string"
+                            },
+                            "agentId": {
+                              "type": "string"
+                            },
+                            "mode": {
+                              "type": "string",
+                              "enum": [
+                                "build",
+                                "plan"
+                              ]
+                            },
+                            "status": {
+                              "type": "string",
+                              "enum": [
+                                "idle",
+                                "running",
+                                "interrupted",
+                                "error"
+                              ]
+                            },
+                            "modelId": {
+                              "type": "string"
+                            },
+                            "createdAt": {
+                              "type": "number"
+                            },
+                            "updatedAt": {
+                              "type": "number"
+                            }
+                          },
+                          "required": [
+                            "id",
+                            "projectId",
+                            "title",
+                            "agentId",
+                            "mode",
+                            "status",
+                            "modelId",
+                            "createdAt",
+                            "updatedAt"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "type",
+                        "session"
+                      ]
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "type": {
+                          "type": "string",
+                          "enum": [
+                            "session.cleared"
+                          ]
+                        },
+                        "sessionId": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "type",
+                        "sessionId"
+                      ]
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "type": {
+                          "type": "string",
+                          "enum": [
+                            "session.status"
+                          ]
+                        },
+                        "sessionId": {
+                          "type": "string"
+                        },
+                        "status": {
+                          "type": "string",
+                          "enum": [
+                            "idle",
+                            "running",
+                            "interrupted",
+                            "error"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "type",
+                        "sessionId",
+                        "status"
+                      ]
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "type": {
+                          "type": "string",
+                          "enum": [
+                            "message.updated"
+                          ]
+                        },
+                        "messageId": {
+                          "type": "string"
+                        },
+                        "sessionId": {
+                          "type": "string"
+                        },
+                        "role": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "type",
+                        "messageId",
+                        "sessionId",
+                        "role"
+                      ]
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "type": {
+                          "type": "string",
+                          "enum": [
+                            "part.updated"
+                          ]
+                        },
+                        "part": {
+                          "type": "object",
+                          "properties": {
+                            "id": {
+                              "type": "string"
+                            },
+                            "messageId": {
+                              "type": "string"
+                            },
+                            "type": {
+                              "type": "string",
+                              "enum": [
+                                "text",
+                                "reasoning",
+                                "tool_call",
+                                "tool_result",
+                                "context",
+                                "error"
+                              ]
+                            },
+                            "text": {
+                              "type": "string"
+                            },
+                            "toolCallId": {
+                              "type": "string"
+                            },
+                            "metadata": {
+                              "type": "object"
+                            },
+                            "createdAt": {
+                              "type": "number"
+                            }
+                          },
+                          "required": [
+                            "id",
+                            "messageId",
+                            "type",
+                            "text",
+                            "toolCallId",
+                            "createdAt"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "type",
+                        "part"
+                      ]
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "type": {
+                          "type": "string",
+                          "enum": [
+                            "model.changed"
+                          ]
+                        },
+                        "sessionId": {
+                          "type": "string"
+                        },
+                        "modelId": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "type",
+                        "sessionId",
+                        "modelId"
+                      ]
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "type": {
+                          "type": "string",
+                          "enum": [
+                            "model.stream.started"
+                          ]
+                        },
+                        "sessionId": {
+                          "type": "string"
+                        },
+                        "modelId": {
+                          "type": "string"
+                        },
+                        "at": {
+                          "type": "number"
+                        }
+                      },
+                      "required": [
+                        "type",
+                        "sessionId",
+                        "modelId",
+                        "at"
+                      ]
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "type": {
+                          "type": "string",
+                          "enum": [
+                            "model.stream.delta"
+                          ]
+                        },
+                        "sessionId": {
+                          "type": "string"
+                        },
+                        "text": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "type",
+                        "sessionId",
+                        "text"
+                      ]
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "type": {
+                          "type": "string",
+                          "enum": [
+                            "reasoning.delta"
+                          ]
+                        },
+                        "sessionId": {
+                          "type": "string"
+                        },
+                        "text": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "type",
+                        "sessionId",
+                        "text"
+                      ]
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "type": {
+                          "type": "string",
+                          "enum": [
+                            "model.stream.finished"
+                          ]
+                        },
+                        "sessionId": {
+                          "type": "string"
+                        },
+                        "reason": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "type",
+                        "sessionId",
+                        "reason"
+                      ]
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "type": {
+                          "type": "string",
+                          "enum": [
+                            "usage.updated"
+                          ]
+                        },
+                        "sessionId": {
+                          "type": "string"
+                        },
+                        "inputTokens": {
+                          "type": "number"
+                        },
+                        "outputTokens": {
+                          "type": "number"
+                        }
+                      },
+                      "required": [
+                        "type",
+                        "sessionId",
+                        "inputTokens",
+                        "outputTokens"
+                      ]
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "type": {
+                          "type": "string",
+                          "enum": [
+                            "tool.call.started"
+                          ]
+                        },
+                        "sessionId": {
+                          "type": "string"
+                        },
+                        "call": {
+                          "type": "object",
+                          "properties": {
+                            "id": {
+                              "type": "string"
+                            },
+                            "sessionId": {
+                              "type": "string"
+                            },
+                            "messageId": {
+                              "type": "string"
+                            },
+                            "tool": {
+                              "type": "string",
+                              "enum": [
+                                "read",
+                                "write",
+                                "edit",
+                                "apply_patch",
+                                "grep",
+                                "glob",
+                                "bash",
+                                "task"
+                              ]
+                            },
+                            "label": {
+                              "type": "string",
+                              "enum": [
+                                "Read",
+                                "Write",
+                                "Edit",
+                                "Grep",
+                                "Glob",
+                                "Bash",
+                                "Task"
+                              ]
+                            },
+                            "args": {
+                              "type": "object"
+                            },
+                            "status": {
+                              "type": "string",
+                              "enum": [
+                                "pending",
+                                "running",
+                                "completed",
+                                "denied",
+                                "error"
+                              ]
+                            },
+                            "createdAt": {
+                              "type": "number"
+                            },
+                            "finishedAt": {
+                              "type": "number"
+                            }
+                          },
+                          "required": [
+                            "id",
+                            "sessionId",
+                            "messageId",
+                            "tool",
+                            "label",
+                            "args",
+                            "createdAt"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "type",
+                        "sessionId",
+                        "call"
+                      ]
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "type": {
+                          "type": "string",
+                          "enum": [
+                            "tool.call.finished"
+                          ]
+                        },
+                        "sessionId": {
+                          "type": "string"
+                        },
+                        "callId": {
+                          "type": "string"
+                        },
+                        "ok": {
+                          "type": "boolean"
+                        },
+                        "output": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "type",
+                        "sessionId",
+                        "callId",
+                        "ok",
+                        "output"
+                      ]
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "type": {
+                          "type": "string",
+                          "enum": [
+                            "permission.requested"
+                          ]
+                        },
+                        "sessionId": {
+                          "type": "string"
+                        },
+                        "request": {
+                          "type": "object",
+                          "properties": {
+                            "id": {
+                              "type": "string"
+                            },
+                            "sessionId": {
+                              "type": "string"
+                            },
+                            "tool": {
+                              "type": "string",
+                              "enum": [
+                                "read",
+                                "write",
+                                "edit",
+                                "apply_patch",
+                                "grep",
+                                "glob",
+                                "bash",
+                                "task"
+                              ]
+                            },
+                            "pattern": {
+                              "type": "string"
+                            },
+                            "reason": {
+                              "type": "string"
+                            },
+                            "createdAt": {
+                              "type": "number"
+                            }
+                          },
+                          "required": [
+                            "id",
+                            "sessionId",
+                            "tool",
+                            "pattern",
+                            "reason",
+                            "createdAt"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "type",
+                        "sessionId",
+                        "request"
+                      ]
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "type": {
+                          "type": "string",
+                          "enum": [
+                            "permission.resolved"
+                          ]
+                        },
+                        "sessionId": {
+                          "type": "string"
+                        },
+                        "id": {
+                          "type": "string"
+                        },
+                        "decision": {
+                          "type": "string",
+                          "enum": [
+                            "allow",
+                            "ask",
+                            "deny"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "type",
+                        "sessionId",
+                        "id",
+                        "decision"
+                      ]
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "type": {
+                          "type": "string",
+                          "enum": [
+                            "agent.mode.changed"
+                          ]
+                        },
+                        "sessionId": {
+                          "type": "string"
+                        },
+                        "mode": {
+                          "type": "string",
+                          "enum": [
+                            "build",
+                            "plan"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "type",
+                        "sessionId",
+                        "mode"
+                      ]
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "type": {
+                          "type": "string",
+                          "enum": [
+                            "context.updated"
+                          ]
+                        },
+                        "sessionId": {
+                          "type": "string"
+                        },
+                        "text": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "type",
+                        "sessionId",
+                        "text"
+                      ]
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "type": {
+                          "type": "string",
+                          "enum": [
+                            "models.updated"
+                          ]
+                        },
+                        "models": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "properties": {
+                              "id": {
+                                "type": "string"
+                              },
+                              "provider": {
+                                "type": "string",
+                                "enum": [
+                                  "lavocode",
+                                  "openrouter",
+                                  "gemini",
+                                  "groq",
+                                  "ollama",
+                                  "openai",
+                                  "anthropic"
+                                ]
+                              },
+                              "name": {
+                                "type": "string"
+                              },
+                              "contextWindow": {
+                                "type": "number"
+                              },
+                              "tools": {
+                                "type": "boolean"
+                              },
+                              "reasoning": {
+                                "type": "boolean"
+                              },
+                              "costTier": {
+                                "type": "string",
+                                "enum": [
+                                  "free",
+                                  "paid",
+                                  "local"
+                                ]
+                              }
+                            },
+                            "required": [
+                              "id",
+                              "provider",
+                              "name",
+                              "contextWindow"
+                            ]
+                          }
+                        }
+                      },
+                      "required": [
+                        "type",
+                        "models"
+                      ]
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "type": {
+                          "type": "string",
+                          "enum": [
+                            "status.updated"
+                          ]
+                        },
+                        "sessionId": {
+                          "type": "string"
+                        },
+                        "text": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "type",
+                        "sessionId",
+                        "text"
+                      ]
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "type": {
+                          "type": "string",
+                          "enum": [
+                            "error.raised"
+                          ]
+                        },
+                        "sessionId": {
+                          "type": "string"
+                        },
+                        "message": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "type",
+                        "message"
+                      ]
+                    }
+                  ]
                 }
               }
             }

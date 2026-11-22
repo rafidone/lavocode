@@ -34,7 +34,11 @@ export class SessionRunner {
   setMode(sessionId: string, mode: "build" | "plan") {
     const session = this.store.getSession(sessionId)
     if (!session) return
-    this.store.updateSession({ ...session, mode })
+    this.store.updateSession({
+      ...session,
+      mode,
+      agentId: mode === "build" || mode === "plan" ? mode : session.agentId,
+    })
     this.events.publish({ type: "agent.mode.changed", sessionId, mode })
   }
 
@@ -44,54 +48,65 @@ export class SessionRunner {
   }
 
   async run(sessionId: string, input: RunInput, depth = 0): Promise<string> {
-    const session = this.store.getSession(sessionId)
+    const existing = this.store.getSession(sessionId)
     const root = this.store.projectRoot(sessionId)
-    if (!session || !root) throw new Error(`Unknown session: ${sessionId}`)
-    if (input.mode && input.mode !== session.mode) this.setMode(sessionId, input.mode)
-
-    const modelId = input.modelId ?? session.modelId
-    const unavailable = await unavailableReason(modelId, this.config)
-    if (unavailable) {
-      this.store.updateSession({ ...session, status: "error" })
-      this.events.publish({ type: "session.status", sessionId, status: "error" })
-      this.events.publish({ type: "error.raised", sessionId, message: unavailable })
-      return ""
+    if (!existing || !root) throw new Error(`Unknown session: ${sessionId}`)
+    if (this.controllers.has(sessionId) || existing.status === "running") {
+      throw new Error(
+        `Session ${sessionId} is already running. Interrupt it or wait for it to finish before sending another prompt.`,
+      )
     }
+    const session =
+      input.agentId && input.agentId !== existing.agentId ? { ...existing, agentId: input.agentId } : existing
+    if (session !== existing) this.store.updateSession(session)
 
-    const pending = this.store.pending(sessionId).filter((item) => item.type === "prompt")
-    if (pending.length === 0) {
-      this.store.enqueue(newId("inb"), sessionId, "prompt", input)
-    } else {
-      Object.assign(input, (pending.at(-1)?.payload as RunInput) ?? {})
-    }
-    for (const item of pending) this.store.deliver(item.id)
-
-    const prompt = input.text
-    const userMessageId = newId("msg")
-    const now = Date.now()
-    this.store.addMessage({ id: userMessageId, sessionId, role: "user", parentId: null, createdAt: now })
-    this.store.addPart({
-      id: newId("part"),
-      messageId: userMessageId,
-      type: "text",
-      text: prompt,
-      toolCallId: null,
-      metadata: {},
-      createdAt: now,
-    })
-    if (session.title === "New session") {
-      this.store.updateSession({ ...session, title: prompt.slice(0, 60), status: "running" })
-    } else {
-      this.store.updateSession({ ...session, status: "running" })
-    }
-    this.events.publish({ type: "session.status", sessionId, status: "running" })
-
+    // Reserve the session synchronously so concurrent prompts cannot overwrite the controller.
     const controller = new AbortController()
     this.controllers.set(sessionId, controller)
     let finalText = ""
     let finalStatus: "idle" | "error" | "interrupted" = "idle"
 
     try {
+      if (input.mode && input.mode !== session.mode) this.setMode(sessionId, input.mode)
+
+      const modelId = input.modelId ?? session.modelId
+      const unavailable = await unavailableReason(modelId, this.config)
+      if (unavailable) {
+        this.store.updateSession({ ...session, status: "error" })
+        this.events.publish({ type: "session.status", sessionId, status: "error" })
+        this.events.publish({ type: "error.raised", sessionId, message: unavailable })
+        finalStatus = "error"
+        return ""
+      }
+
+      const pending = this.store.pending(sessionId).filter((item) => item.type === "prompt")
+      if (pending.length === 0) {
+        this.store.enqueue(newId("inb"), sessionId, "prompt", input)
+      } else {
+        Object.assign(input, (pending.at(-1)?.payload as RunInput) ?? {})
+      }
+      for (const item of pending) this.store.deliver(item.id)
+
+      const prompt = input.text
+      const userMessageId = newId("msg")
+      const now = Date.now()
+      this.store.addMessage({ id: userMessageId, sessionId, role: "user", parentId: null, createdAt: now })
+      this.store.addPart({
+        id: newId("part"),
+        messageId: userMessageId,
+        type: "text",
+        text: prompt,
+        toolCallId: null,
+        metadata: {},
+        createdAt: now,
+      })
+      if (session.title === "New session") {
+        this.store.updateSession({ ...session, title: prompt.slice(0, 60), status: "running" })
+      } else {
+        this.store.updateSession({ ...session, status: "running" })
+      }
+      this.events.publish({ type: "session.status", sessionId, status: "running" })
+
       const agent = getAgent(input.agentId ?? session.agentId)
       const context = await projectContext(root)
       const mentions = await expandMentions(root, prompt)
@@ -155,6 +170,9 @@ export class SessionRunner {
             stepText += chunk.text
             this.store.updatePart(textPartId, stepText)
             this.events.publish({ type: "model.stream.delta", sessionId, text: chunk.text })
+          }
+          if (chunk.type === "reasoning.delta") {
+            this.events.publish({ type: "reasoning.delta", sessionId, text: chunk.text })
           }
           if (chunk.type === "tool_call.start") {
             calls.set(chunk.id, { id: chunk.id, name: chunk.name, args: "", ended: false })

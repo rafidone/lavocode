@@ -18,3 +18,8 @@ All notable changes to Lavocode will be documented here.
 - Wired `/help`, `/models`, `/connect`, `/clear`, `/resume`, `/export`, `/context`, and `/permissions` end-to-end through the typed client, protocol, and local service.
 - Added provider preflight checks, actionable gateway/BYOK/Ollama error messages, live-only event replay, usage events, and token metadata in assistant blocks.
 - Verified the built binary interactively in a real PTY with isolated configuration.
+- Added typed session list filtering (including subagent visibility), rename, and delete routes to the client and service.
+- Added built-in agent and scoped shell endpoints with permission checks, secret redaction, and capped output.
+- Rejects overlapping session prompts with HTTP 409 while keeping interrupt and clear available.
+- Refreshes models on connect, persists the selected default model, and forwards `--session`/`--continue` to the TUI launcher.
+- Added `reasoning.delta` events for provider reasoning chunks without changing existing event shapes.

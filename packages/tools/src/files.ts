@@ -1,6 +1,6 @@
-import { mkdir, rename, writeFile } from "node:fs/promises"
-import { dirname } from "node:path"
-import { resolveWithin } from "@lavocode/util"
+import { mkdir, rename, unlink, writeFile } from "node:fs/promises"
+import { dirname, relative, resolve } from "node:path"
+import { resolveWithin, toPosix } from "@lavocode/util"
 import { z } from "zod"
 import type { ToolDefinition } from "./types.js"
 
@@ -86,7 +86,12 @@ export const editTool: ToolDefinition<typeof EditInput> = {
   },
 }
 
-type PatchAction = { path: string; oldString: string; newString: string }
+export type PatchAction = {
+  kind: "update" | "add" | "delete"
+  path: string
+  oldString: string
+  newString: string
+}
 
 export function parsePatch(patch: string): PatchAction[] {
   const normalized = patch.replace(/\r\n/g, "\n")
@@ -94,20 +99,28 @@ export function parsePatch(patch: string): PatchAction[] {
   const actions: PatchAction[] = []
   for (const block of blocks) {
     const lines = block.split("\n")
+    let kind: PatchAction["kind"] | undefined
     let path: string | undefined
     let oldLines: string[] = []
     let newLines: string[] = []
     const flush = () => {
-      if (path && oldLines.length > 0)
-        actions.push({ path, oldString: oldLines.join("\n"), newString: newLines.join("\n") })
+      if (path && kind) {
+        if (kind === "add") actions.push({ kind, path, oldString: "", newString: newLines.join("\n") })
+        else if (kind === "delete") actions.push({ kind, path, oldString: oldLines.join("\n"), newString: "" })
+        else if (oldLines.length > 0)
+          actions.push({ kind, path, oldString: oldLines.join("\n"), newString: newLines.join("\n") })
+      }
+      kind = undefined
+      path = undefined
       oldLines = []
       newLines = []
     }
     for (const line of lines) {
-      const update = line.match(/^\*\*\* Update File:\s*(.+)$/)
-      if (update) {
+      const header = line.match(/^\*\*\* (Update|Add|Delete) File:\s*(.+)$/)
+      if (header) {
         flush()
-        path = update[1]!.trim()
+        kind = header[1] === "Add" ? "add" : header[1] === "Delete" ? "delete" : "update"
+        path = header[2]!.trim()
         continue
       }
       if (line.startsWith("***")) continue
@@ -123,7 +136,7 @@ export function parsePatch(patch: string): PatchAction[] {
   }
   if (actions.length === 0) {
     const json = JSON.parse(normalized) as { path: string; oldString: string; newString: string }
-    return [json]
+    return [{ ...json, kind: "update" }]
   }
   return actions
 }
@@ -133,15 +146,29 @@ export const applyPatchTool: ToolDefinition<typeof ApplyPatchInput> = {
   label: "Edit",
   description: "Apply a diff-style patch to one or more files.",
   schema: ApplyPatchInput,
-  pattern: (input) => {
-    const first = parsePatch(input.patch)[0]
-    return `apply_patch(${first?.path ?? "unknown"})`
+  pattern: (input, ctx) => {
+    const root = resolve(ctx?.root ?? process.cwd())
+    const paths = parsePatch(input.patch).map((action) =>
+      ctx ? toPosix(relative(root, resolveWithin(root, action.path))) || "." : action.path,
+    )
+    return `apply_patch(${paths.join(", ") || "unknown"})`
   },
   async execute(input, ctx) {
     const actions = parsePatch(input.patch)
     for (const action of actions) {
       const path = resolveWithin(ctx.root, action.path)
+      if (action.kind === "add") {
+        if (await Bun.file(path).exists()) throw new Error(`File already exists: ${action.path}`)
+        await atomicWrite(path, action.newString)
+        continue
+      }
       const text = await Bun.file(path).text()
+      if (action.kind === "delete") {
+        if (action.oldString && !text.includes(action.oldString))
+          throw new Error(`Patch block not found in ${action.path}`)
+        await unlink(path)
+        continue
+      }
       if (!text.includes(action.oldString)) throw new Error(`Patch block not found in ${action.path}`)
       await atomicWrite(path, text.replace(action.oldString, action.newString))
     }

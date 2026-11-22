@@ -9,8 +9,10 @@ import {
 } from "@opentui/core"
 import { onAnimationTick, render, useKeyboard, useTerminalDimensions } from "@opentui/solid"
 import {
-  ProviderId,
   newId,
+  ProviderId,
+  VERSION,
+  type Config,
   type Event,
   type Message,
   type Mode,
@@ -28,11 +30,12 @@ export type BlockStatus = "running" | "streaming" | "done" | "error"
 
 export type Block = {
   id: string
-  kind: "user" | "assistant" | "tool" | "system"
+  kind: "user" | "assistant" | "tool" | "system" | "reasoning"
   text: string
   title?: string
   status?: BlockStatus
   modelId?: string
+  agentId?: string
   startedAt?: number
   finishedAt?: number
   inputTokens?: number
@@ -46,6 +49,7 @@ export type Option = {
   label: string
   value: string
   hint?: string
+  section?: string
 }
 
 export type Overlay =
@@ -53,32 +57,49 @@ export type Overlay =
   | { kind: "models" }
   | { kind: "connect"; initial?: string }
   | { kind: "resume" }
+  | { kind: "agents" }
   | { kind: "text"; title: string; text: string }
   | { kind: "permission"; request: PermissionRequest }
+  | { kind: "input"; title: string; value: string; hint: string; action: "rename" | "connect" }
+  | { kind: "confirm"; title: string; message: string; action: "delete" }
 
-export type TuiClient = Pick<
-  LavocodeClient,
-  | "events"
-  | "answerPermission"
-  | "interrupt"
-  | "models"
-  | "connect"
-  | "prompt"
-  | "setMode"
-  | "setModel"
-  | "clearSession"
-  | "exportSession"
-  | "permissions"
-  | "files"
-  | "getSession"
-  | "listSessions"
-  | "context"
->
+type AgentOption = {
+  id: string
+  name: string
+  description: string
+  mode: "primary" | "subagent"
+}
+
+export type TuiClient = {
+  events(signal?: AbortSignal, after?: number): AsyncGenerator<Event>
+  answerPermission(id: string, input: { decision: PermissionDecision; remember?: boolean }): Promise<{ ok: boolean }>
+  interrupt(id: string): Promise<{ ok: boolean }>
+  models(): Promise<ModelInfo[]>
+  connect(input: Parameters<LavocodeClient["connect"]>[0]): Promise<Config>
+  prompt(id: string, input: Parameters<LavocodeClient["prompt"]>[1]): Promise<Session>
+  setMode(id: string, input: Parameters<LavocodeClient["setMode"]>[1]): Promise<Session>
+  setModel(id: string, input: Parameters<LavocodeClient["setModel"]>[1]): Promise<Session>
+  clearSession(id: string): Promise<{ ok: boolean }>
+  exportSession(id: string): Promise<{ markdown: string }>
+  permissions(input?: Parameters<LavocodeClient["permissions"]>[0]): Promise<{ text: string }>
+  files(input: Parameters<LavocodeClient["files"]>[0]): Promise<string[]>
+  getSession(id: string): Promise<DetailLike>
+  listSessions(options?: { projectPath?: string; all?: boolean }): Promise<Session[]>
+  createSession(input: { projectPath: string }): Promise<Session>
+  renameSession(id: string, input: { title: string }): Promise<Session>
+  deleteSession(id: string): Promise<{ ok: boolean }>
+  agents(): Promise<AgentOption[]>
+  shell(input: { path: string; command: string; sessionId?: string }): Promise<{ ok: boolean; output: string }>
+  getConfig(): Promise<Config>
+  putConfig(config: Config): Promise<Config>
+  context(path: string): Promise<{ text: string }>
+}
 
 export type AppInitialState = {
   blocks?: Block[]
   status?: string
   mode?: Mode
+  agentId?: string
   modelId?: string
   elapsed?: number
   busy?: boolean
@@ -119,13 +140,28 @@ function textLines(text: string): string[] {
 }
 
 function shortId(id: string): string {
-  return id.length > 16 ? `${id.slice(0, 12)}…${id.slice(-3)}` : id
+  return id.length > 18 ? `${id.slice(0, 14)}…` : id
+}
+
+function truncate(text: string, max: number): string {
+  const flat = text.replaceAll("\n", " ").trim()
+  return flat.length > max ? `${flat.slice(0, max - 1)}…` : flat
 }
 
 function statusMark(status: BlockStatus | undefined): string {
-  if (status === "running" || status === "streaming") return "◌"
+  if (status === "running" || status === "streaming") return "●"
   if (status === "error") return "✗"
   return "✓"
+}
+
+function estimateTokens(text: string): number {
+  return Math.max(0, Math.round(text.length / 4))
+}
+
+function formatSessionDate(session: Session): string {
+  const date = new Date(session.createdAt)
+  if (Number.isNaN(date.getTime())) return "new session"
+  return date.toISOString().replace("T", " ").slice(0, 19)
 }
 
 function blocksFromDetail(detail: DetailLike): Block[] {
@@ -156,6 +192,22 @@ function blocksFromDetail(detail: DetailLike): Block[] {
         .join("\n")
         .trim()
       const metadata = textParts[0]?.metadata ?? {}
+      const reasoning = parts
+        .filter((part) => part.type === "reasoning")
+        .map((part) => part.text)
+        .join("\n")
+        .trim()
+      if (reasoning) {
+        blocks.push({
+          id: newId("blk"),
+          kind: "reasoning",
+          title: "Thought",
+          text: reasoning,
+          status: "done",
+          startedAt: parts[0]?.createdAt,
+          finishedAt: parts.at(-1)?.createdAt,
+        })
+      }
       blocks.push({
         id: newId("blk"),
         kind: "assistant",
@@ -163,6 +215,7 @@ function blocksFromDetail(detail: DetailLike): Block[] {
         text,
         status: "done",
         modelId: detail.session.modelId,
+        agentId: detail.session.agentId,
         startedAt: textParts[0]?.createdAt,
         finishedAt: textParts.at(-1)?.createdAt,
         inputTokens: typeof metadata.inputTokens === "number" ? metadata.inputTokens : undefined,
@@ -194,34 +247,41 @@ function blocksFromDetail(detail: DetailLike): Block[] {
 }
 
 const COMMANDS: Option[] = [
-  { label: "/help", value: "/help", hint: "commands and keybindings" },
-  { label: "/models", value: "/models", hint: "choose a model" },
-  { label: "/connect", value: "/connect", hint: "connect a provider" },
-  { label: "/clear", value: "/clear", hint: "clear this conversation" },
-  { label: "/resume", value: "/resume", hint: "switch sessions" },
-  { label: "/export", value: "/export", hint: "export as Markdown" },
-  { label: "/context", value: "/context", hint: "show project context" },
-  { label: "/permissions", value: "/permissions", hint: "show permission rules" },
+  { label: "Switch session", value: "/resume", hint: "ctrl+x l", section: "Suggested" },
+  { label: "New session", value: "/new", hint: "ctrl+x n", section: "Suggested" },
+  { label: "Switch model", value: "/models", hint: "ctrl+x m", section: "Suggested" },
+  { label: "Connect provider", value: "/connect", hint: "", section: "Suggested" },
+  { label: "Open settings", value: "/config", hint: "", section: "Suggested" },
+  { label: "Clear prompt", value: "/clear-prompt", hint: "ctrl+u", section: "Prompt" },
+  { label: "Shell command", value: "/shell", hint: "! in prompt", section: "Prompt" },
+  { label: "Clear conversation", value: "/clear", hint: "", section: "Session" },
+  { label: "Rename session", value: "/rename", hint: "ctrl+x r", section: "Session" },
+  { label: "Export session", value: "/export", hint: "ctrl+x x", section: "Session" },
+  { label: "Delete session", value: "/delete", hint: "", section: "Session" },
+  { label: "Project context", value: "/context", hint: "", section: "Session" },
+  { label: "Permissions", value: "/permissions", hint: "", section: "Session" },
+  { label: "List agents", value: "/agents", hint: "ctrl+x a", section: "Models and agents" },
+  { label: "Toggle build / plan", value: "/mode", hint: "tab", section: "Models and agents" },
+  { label: "Help", value: "/help", hint: "", section: "Help" },
 ]
 
 const HELP_TEXT = `Commands
-  /help          Show this help
-  /models        Choose a model from free, BYOK, or Ollama providers
-  /connect       Connect a provider: /connect openai <api-key> or /connect lavocode <url>
-  /clear         Clear the current conversation
-  /resume        Switch to another local session
-  /export        Export the current session as Markdown
-  /context       Show the project context loaded from AGENTS.md
-  /permissions   Show permission rules and session grants
+  /help /models /connect /agents /new /resume
+  /rename /delete /clear /export /context
+  /permissions /config /shell <cmd> /mode
 
 Keybindings
   enter          Send prompt
   shift+enter    Insert newline
-  tab            Toggle build / plan mode
-  esc            Interrupt the active run
-  @              Mention a file, or use @general <task> for the research agent
-  / or ctrl+p    Open the command palette
-  ctrl+c         Exit Lavocode`
+  ctrl+j         Insert newline
+  tab            Toggle build / plan
+  shift+tab      Cycle agents
+  esc            Interrupt active run
+  @              Mention file · @general <task>
+  / or ctrl+p    Command palette
+  ctrl+x m/a/n/l/r/x/b   Models · agents · new · sessions · rename · export · panel
+  ctrl+u         Clear prompt
+  ctrl+c         Exit`
 
 const PROMPT_KEY_BINDINGS: Array<{ name: string; action: "submit" | "newline"; shift?: boolean }> = [
   { name: "return", action: "submit" },
@@ -238,6 +298,7 @@ export function App(props: AppProps) {
   const [blocks, setBlocks] = createSignal<Block[]>(props.initial?.blocks ?? [])
   const [status, setStatus] = createSignal(props.initial?.status ?? "Ready")
   const [mode, setMode] = createSignal<Mode>(props.initial?.mode ?? props.session.mode)
+  const [agentId, setAgentId] = createSignal(props.initial?.agentId ?? props.session.agentId)
   const [modelId, setModelId] = createSignal(props.initial?.modelId ?? props.session.modelId)
   const [tick, setTick] = createSignal(0)
   const [elapsed, setElapsed] = createSignal(props.initial?.elapsed ?? 0)
@@ -247,9 +308,16 @@ export function App(props: AppProps) {
   const [overlayQuery, setOverlayQuery] = createSignal("")
   const [overlayIndex, setOverlayIndex] = createSignal(0)
   const [modelsCache, setModelsCache] = createSignal<ModelInfo[]>([])
+  const [agentsCache, setAgentsCache] = createSignal<AgentOption[]>([])
   const [contextText, setContextText] = createSignal(props.initial?.contextText ?? "")
   const [mentions, setMentions] = createSignal<string[]>(props.initial?.mentions ?? [])
   const [mentionIndex, setMentionIndex] = createSignal(props.initial?.mentionIndex ?? 0)
+  const [promptText, setPromptText] = createSignal("")
+  const [promptHistory, setPromptHistory] = createSignal<string[]>([])
+  const [historyIndex, setHistoryIndex] = createSignal(-1)
+  const [leaderArmed, setLeaderArmed] = createSignal(false)
+  const [sidebarVisible, setSidebarVisible] = createSignal(true)
+  const [sessionScopeAll, setSessionScopeAll] = createSignal(false)
 
   let promptRef: TextareaRenderable | undefined
   let overlayInputRef: InputRenderable | undefined
@@ -257,25 +325,59 @@ export function App(props: AppProps) {
   let scrollRef: ScrollBoxRenderable | undefined
   let startedAt = 0
   let currentAssistantId: string | undefined
+  let currentReasoningId: string | undefined
+  let leaderTimer: ReturnType<typeof setTimeout> | undefined
+  let reconnectTimer: ReturnType<typeof setTimeout> | undefined
+  let eventController: AbortController | undefined
 
+  const wide = createMemo(() => dimensions().width >= 110)
+  const showSidebar = createMemo(() => wide() && sidebarVisible())
   const toolTrail = createMemo(() =>
     blocks()
       .filter((block) => block.kind === "tool")
-      .slice(-5),
+      .slice(-6),
   )
   const lastAssistant = createMemo(() => [...blocks()].reverse().find((block) => block.kind === "assistant"))
+  const contextTokens = createMemo(() => {
+    const fromModel = lastAssistant()?.inputTokens
+    return typeof fromModel === "number" && fromModel > 0 ? fromModel : estimateTokens(contextText())
+  })
+  const modelName = (id: string) => modelsCache().find((model) => model.id === id)?.name ?? id.split(":").at(-1) ?? id
   const permissionRequest = () => {
     const current = overlay()
     return current?.kind === "permission" ? current.request : undefined
   }
   const filteredOptions = createMemo(() => {
     const query = overlayQuery().trim().toLowerCase()
-    if (!query) return options().slice(0, 8)
-    return options()
-      .filter((option) => `${option.label} ${option.hint ?? ""} ${option.value}`.toLowerCase().includes(query))
-      .slice(0, 8)
+    const source = options()
+    if (!query) return source.slice(0, 12)
+    return source
+      .filter((option) =>
+        `${option.label} ${option.hint ?? ""} ${option.value} ${option.section ?? ""}`.toLowerCase().includes(query),
+      )
+      .slice(0, 12)
   })
-  const wide = createMemo(() => dimensions().width >= 110)
+  const optionSections = createMemo(() => {
+    const sections: Array<{ name: string; options: Option[] }> = []
+    for (const option of filteredOptions()) {
+      const name = option.section ?? "Options"
+      const existing = sections.find((section) => section.name === name)
+      if (existing) existing.options.push(option)
+      else sections.push({ name, options: [option] })
+    }
+    return sections
+  })
+  const promptHeight = createMemo(() => {
+    const width = Math.max(28, dimensions().width - (showSidebar() ? 48 : 12))
+    const lines = textLines(promptText()).reduce(
+      (total, line) => total + Math.max(1, Math.ceil(line.length / width)),
+      0,
+    )
+    return Math.max(2, Math.min(8, lines + 1))
+  })
+  const overlayWidth = createMemo(() => Math.max(52, Math.min(84, dimensions().width - 24)))
+  const overlayLeft = createMemo(() => Math.max(2, Math.floor((dimensions().width - overlayWidth()) / 2)))
+  const composerWidth = createMemo(() => Math.max(40, Math.min(94, dimensions().width - (showSidebar() ? 48 : 10))))
 
   createEffect(() => {
     blocks()
@@ -297,7 +399,7 @@ export function App(props: AppProps) {
   const focusPrompt = () => queueMicrotask(() => promptRef?.focus())
   const focusOverlayInput = () => queueMicrotask(() => overlayInputRef?.focus())
 
-  const appendBlock = (block: Block) => setBlocks((current) => [...current, block].slice(-240))
+  const appendBlock = (block: Block) => setBlocks((current) => [...current, block].slice(-320))
 
   const updateBlock = (id: string, patch: Partial<Block>) =>
     setBlocks((current) => current.map((block) => (block.id === id ? { ...block, ...patch } : block)))
@@ -332,7 +434,9 @@ export function App(props: AppProps) {
     setOptions(nextOptions)
     setOverlayQuery(query)
     setOverlayIndex(0)
-    focusOverlayInput()
+    if (next.kind === "input" || next.kind === "connect" || (next.kind !== "text" && next.kind !== "permission")) {
+      focusOverlayInput()
+    }
   }
 
   const finishRun = (finalStatus: "idle" | "error" | "interrupted" = "idle") => {
@@ -342,6 +446,10 @@ export function App(props: AppProps) {
         finishedAt: Date.now(),
       })
       currentAssistantId = undefined
+    }
+    if (currentReasoningId) {
+      updateBlock(currentReasoningId, { status: "done", finishedAt: Date.now() })
+      currentReasoningId = undefined
     }
     if (startedAt > 0) setElapsed(Date.now() - startedAt)
     startedAt = 0
@@ -359,6 +467,22 @@ export function App(props: AppProps) {
     } catch (error) {
       systemBlock(`Permission answer failed: ${error instanceof Error ? error.message : String(error)}`, "error")
     }
+  }
+
+  const resetSessionView = (next: Session, nextBlocks: Block[] = []) => {
+    setSession(next)
+    setMode(next.mode)
+    setAgentId(next.agentId)
+    setModelId(next.modelId)
+    setBlocks(nextBlocks)
+    setStatus("Ready")
+    setBusy(false)
+    setElapsed(0)
+    setPromptText("")
+    setHistoryIndex(-1)
+    currentAssistantId = undefined
+    currentReasoningId = undefined
+    startedAt = 0
   }
 
   const refreshMentions = async (value = promptRef?.plainText ?? "") => {
@@ -387,24 +511,25 @@ export function App(props: AppProps) {
     const value = promptRef.plainText
     const at = value.lastIndexOf("@")
     promptRef.setText(at < 0 ? `${value}@${selected} ` : `${value.slice(0, at)}@${selected} `)
+    setPromptText(promptRef.plainText)
     setMentions([])
     promptRef.focus()
     return true
   }
 
-  const openCommands = () => {
+  const openCommands = (query = "") => {
     if (mentions().length > 0) setMentions([])
-    openOverlay({ kind: "commands" }, COMMANDS)
+    openOverlay({ kind: "commands" }, COMMANDS, query)
   }
 
   const openModels = async () => {
-    openOverlay({ kind: "models" }, [{ label: "Loading models…", value: "" }])
+    openOverlay({ kind: "models" }, [{ label: "Loading models…", value: "", section: "Models" }])
     try {
       const models = await props.client.models()
       setModelsCache(models)
       if (overlay()?.kind !== "models") return
       if (models.length === 0) {
-        setOptions([{ label: "No models available — use /connect", value: "" }])
+        setOptions([{ label: "No models available — use /connect", value: "", section: "Models" }])
         return
       }
       setOptions(
@@ -412,6 +537,7 @@ export function App(props: AppProps) {
           label: model.name,
           value: model.id,
           hint: `${model.provider} · ${model.costTier}`,
+          section: model.provider === "lavocode" ? "Lavocode" : model.provider,
         })),
       )
     } catch (error) {
@@ -427,19 +553,57 @@ export function App(props: AppProps) {
       const updated = await props.client.setModel(sessionId(), { modelId: modelIdValue })
       setSession(updated)
       setModelId(updated.modelId)
-      setStatus(`Model: ${modelIdValue}`)
+      setStatus(`Model: ${modelName(modelIdValue)}`)
     } catch (error) {
       systemBlock(`Model switch failed: ${error instanceof Error ? error.message : String(error)}`, "error")
     }
   }
 
-  const openResume = async () => {
-    openOverlay({ kind: "resume" }, [{ label: "Loading sessions…", value: "" }])
+  const openAgents = async () => {
+    openOverlay({ kind: "agents" }, [{ label: "Loading agents…", value: "", section: "Agents" }])
     try {
-      const sessions = await props.client.listSessions()
+      const agents = await props.client.agents()
+      setAgentsCache(agents)
+      if (overlay()?.kind !== "agents") return
+      setOptions(
+        agents.map((agent) => ({
+          label: agent.name,
+          value: agent.id,
+          hint: agent.description,
+          section: agent.mode === "primary" ? "Primary" : "Subagent",
+        })),
+      )
+    } catch (error) {
+      closeOverlay()
+      systemBlock(`Unable to list agents: ${error instanceof Error ? error.message : String(error)}`, "error")
+    }
+  }
+
+  const selectAgent = async (id: string) => {
+    if (!id) return
+    closeOverlay()
+    if (id === "build" || id === "plan") {
+      if (mode() !== id) await setModeTo(id)
+    }
+    setAgentId(id)
+    setStatus(`Agent: ${id}`)
+  }
+
+  const cycleAgent = () => {
+    const cycle = agentsCache().length > 0 ? agentsCache().map((agent) => agent.id) : ["build", "plan", "general"]
+    const index = cycle.indexOf(agentId())
+    const next = cycle[(index + 1 + cycle.length) % cycle.length] ?? "build"
+    void selectAgent(next)
+  }
+
+  const openResume = async (all = sessionScopeAll()) => {
+    setSessionScopeAll(all)
+    openOverlay({ kind: "resume" }, [{ label: "Loading sessions…", value: "", section: "Sessions" }])
+    try {
+      const sessions = await props.client.listSessions(all ? { all: true } : { projectPath: props.projectPath })
       if (overlay()?.kind !== "resume") return
       if (sessions.length === 0) {
-        setOptions([{ label: "No sessions found", value: "" }])
+        setOptions([{ label: "No sessions found", value: "", section: "Sessions" }])
         return
       }
       setOptions(
@@ -447,6 +611,7 @@ export function App(props: AppProps) {
           label: item.title,
           value: item.id,
           hint: `${item.mode} · ${item.status} · ${shortId(item.id)}`,
+          section: all ? "All projects" : "This project",
         })),
       )
     } catch (error) {
@@ -463,15 +628,7 @@ export function App(props: AppProps) {
     closeOverlay()
     try {
       const detail = await props.client.getSession(id)
-      setSession(detail.session)
-      setMode(detail.session.mode)
-      setModelId(detail.session.modelId)
-      setBlocks(blocksFromDetail(detail))
-      setContextText("")
-      setElapsed(0)
-      setBusy(false)
-      setStatus("Ready")
-      currentAssistantId = undefined
+      resetSessionView(detail.session, blocksFromDetail(detail))
       void props.client
         .context(props.projectPath)
         .then((result) => setContextText(result.text))
@@ -481,10 +638,47 @@ export function App(props: AppProps) {
     }
   }
 
+  const newSession = async () => {
+    closeOverlay()
+    try {
+      const created = await props.client.createSession({ projectPath: props.projectPath })
+      resetSessionView(created)
+      setStatus("New session")
+    } catch (error) {
+      systemBlock(`New session failed: ${error instanceof Error ? error.message : String(error)}`, "error")
+    }
+  }
+
+  const renameCurrentSession = async (title: string) => {
+    closeOverlay()
+    if (!title.trim()) return
+    try {
+      const updated = await props.client.renameSession(sessionId(), { title: title.trim() })
+      setSession(updated)
+      setStatus("Session renamed")
+    } catch (error) {
+      systemBlock(`Rename failed: ${error instanceof Error ? error.message : String(error)}`, "error")
+    }
+  }
+
+  const deleteCurrentSession = async () => {
+    const id = sessionId()
+    closeOverlay()
+    try {
+      await props.client.deleteSession(id)
+      await newSession()
+      setStatus("Session deleted")
+    } catch (error) {
+      systemBlock(`Delete failed: ${error instanceof Error ? error.message : String(error)}`, "error")
+    }
+  }
+
   const connectProvider = async (input: string) => {
-    const [providerName, value] = input.trim().split(/\s+/)
+    const match = /^(\S+)\s+([\s\S]+)$/.exec(input.trim())
+    const providerName = match?.[1]
+    const value = match?.[2]?.trim()
     const parsed = ProviderId.safeParse(providerName)
-    if (!parsed.success || !value || value === "-") {
+    if (!parsed.success || !value) {
       systemBlock(
         "Usage: /connect <lavocode|openrouter|gemini|groq|ollama|openai|anthropic> <api-key|base-url>",
         "error",
@@ -497,11 +691,10 @@ export function App(props: AppProps) {
     closeOverlay()
     try {
       await props.client.connect(payload)
+      const models = await props.client.models()
+      setModelsCache(models)
       setStatus(`Connected ${provider}`)
-      if (provider === "lavocode") {
-        const current = session()
-        setSession({ ...current, modelId: current.modelId })
-      }
+      systemBlock(`Connected ${provider}. Available models: ${models.length}`)
     } catch (error) {
       systemBlock(`Connection failed: ${error instanceof Error ? error.message : String(error)}`, "error")
     }
@@ -514,10 +707,11 @@ export function App(props: AppProps) {
       if (!result.ok) throw new Error("Session not found")
       setBlocks([])
       currentAssistantId = undefined
+      currentReasoningId = undefined
       setBusy(false)
       setElapsed(0)
-      setContextText("")
       setStatus("Conversation cleared")
+      systemBlock("Conversation cleared")
     } catch (error) {
       systemBlock(`Clear failed: ${error instanceof Error ? error.message : String(error)}`, "error")
     }
@@ -551,6 +745,47 @@ export function App(props: AppProps) {
     }
   }
 
+  const showConfig = async () => {
+    try {
+      const config: Config = await props.client.getConfig()
+      const summary = [
+        `defaultModel    ${config.defaultModel}`,
+        `theme           ${config.theme}`,
+        `gatewayURL      ${config.gatewayURL}`,
+        `permissions     ${JSON.stringify(config.permissions)}`,
+        `providers       ${Object.entries(config.providers)
+          .map(([id, setting]) => `${id}=${setting?.enabled === false ? "off" : "on"}`)
+          .join("  ")}`,
+      ].join("\n")
+      openTextOverlay("Settings", summary)
+    } catch (error) {
+      systemBlock(`Settings failed: ${error instanceof Error ? error.message : String(error)}`, "error")
+    }
+  }
+
+  const runShell = async (command: string) => {
+    if (!command.trim()) {
+      systemBlock("Usage: /shell <command> or !<command>", "error")
+      return
+    }
+    closeOverlay()
+    appendBlock({ id: newId("blk"), kind: "user", title: "Shell", text: `!${command}` })
+    try {
+      const result = await props.client.shell({ path: props.projectPath, command, sessionId: sessionId() })
+      appendBlock({
+        id: newId("blk"),
+        kind: "system",
+        title: result.ok ? "Shell output" : "Shell error",
+        text: result.output || "(no output)",
+        tone: result.ok ? "info" : "error",
+        status: result.ok ? "done" : "error",
+      })
+      setStatus("Shell complete")
+    } catch (error) {
+      systemBlock(`Shell failed: ${error instanceof Error ? error.message : String(error)}`, "error")
+    }
+  }
+
   const runCommand = async (raw: string) => {
     const [command, ...args] = raw.trim().split(/\s+/)
     switch (command) {
@@ -561,13 +796,42 @@ export function App(props: AppProps) {
         await openModels()
         return
       case "/connect":
-        openOverlay({ kind: "connect", initial: args.join(" ") })
+        if (args.length >= 2) void connectProvider(args.join(" "))
+        else openOverlay({ kind: "connect", initial: args.join(" ") }, [], args.join(" "))
+        return
+      case "/agents":
+        await openAgents()
+        return
+      case "/new":
+        await newSession()
+        return
+      case "/rename":
+        openOverlay(
+          { kind: "input", title: "Rename session", value: session().title, hint: "new title", action: "rename" },
+          [],
+          session().title,
+        )
+        return
+      case "/delete":
+        openOverlay(
+          {
+            kind: "confirm",
+            title: "Delete session",
+            message: `Delete “${session().title}”? This cannot be undone.`,
+            action: "delete",
+          },
+          [
+            { label: "Delete session", value: "yes", section: "Confirm" },
+            { label: "Cancel", value: "no", section: "Confirm" },
+          ],
+        )
         return
       case "/clear":
         await clearConversation()
         return
       case "/resume":
-        await openResume()
+      case "/sessions":
+        await openResume(args.includes("--all"))
         return
       case "/export":
         await exportConversation()
@@ -578,9 +842,27 @@ export function App(props: AppProps) {
       case "/permissions":
         await showPermissions()
         return
+      case "/config":
+        await showConfig()
+        return
+      case "/shell":
+        await runShell(args.join(" "))
+        return
+      case "/mode":
+        await toggleMode()
+        return
+      case "/clear-prompt":
+        promptRef?.setText("")
+        setPromptText("")
+        return
       default:
         systemBlock(`Unknown command: ${command ?? raw}. Run /help for available commands.`, "error")
     }
+  }
+
+  const rememberPrompt = (text: string) => {
+    setPromptHistory((current) => [...current.filter((item) => item !== text), text].slice(-100))
+    setHistoryIndex(-1)
   }
 
   const submitPrompt = async () => {
@@ -588,9 +870,21 @@ export function App(props: AppProps) {
     if (mentions().length > 0 && insertMention()) return
     const text = value.trim()
     if (!text) return
+    if (busy()) {
+      systemBlock("The session is still working. Press esc to interrupt before sending another prompt.", "error")
+      return
+    }
     promptRef?.setText("")
+    setPromptText("")
+    setMentions([])
 
+    if (text.startsWith("!")) {
+      rememberPrompt(text)
+      await runShell(text.slice(1))
+      return
+    }
     if (text.startsWith("/")) {
+      rememberPrompt(text)
       await runCommand(text)
       return
     }
@@ -600,13 +894,14 @@ export function App(props: AppProps) {
       systemBlock("Usage: @general <task>", "error")
       return
     }
-    const promptText = general?.[1]?.trim() ?? text
-    if (!promptText) {
+    const promptTextValue = general?.[1]?.trim() ?? text
+    if (!promptTextValue) {
       systemBlock("Usage: @general <task>", "error")
       return
     }
+    rememberPrompt(promptTextValue)
 
-    appendBlock({ id: newId("blk"), kind: "user", title: "You", text: promptText })
+    appendBlock({ id: newId("blk"), kind: "user", title: "You", text: promptTextValue })
     const assistantId = newId("blk")
     currentAssistantId = assistantId
     appendBlock({
@@ -616,6 +911,7 @@ export function App(props: AppProps) {
       text: "",
       status: "streaming",
       modelId: modelId(),
+      agentId: agentId(),
       startedAt: Date.now(),
     })
     startedAt = Date.now()
@@ -623,16 +919,16 @@ export function App(props: AppProps) {
     setBusy(true)
     setStatus("Working")
     try {
-      await props.client.prompt(sessionId(), { text: promptText, agentId: general ? "general" : undefined })
+      await props.client.prompt(sessionId(), { text: promptTextValue, agentId: general ? "general" : agentId() })
     } catch (error) {
       finishRun("error")
       systemBlock(`Prompt failed: ${error instanceof Error ? error.message : String(error)}`, "error")
     }
   }
 
-  const toggleMode = async () => {
-    const next: Mode = mode() === "build" ? "plan" : "build"
+  const setModeTo = async (next: Mode) => {
     const previous = mode()
+    if (next === previous) return
     setMode(next)
     setStatus(`${next} mode`)
     try {
@@ -642,6 +938,10 @@ export function App(props: AppProps) {
       setMode(previous)
       systemBlock(`Mode switch failed: ${error instanceof Error ? error.message : String(error)}`, "error")
     }
+  }
+
+  const toggleMode = async () => {
+    await setModeTo(mode() === "build" ? "plan" : "build")
   }
 
   const interrupt = async () => {
@@ -654,17 +954,71 @@ export function App(props: AppProps) {
     }
   }
 
+  const recallHistory = (direction: -1 | 1) => {
+    const history = promptHistory()
+    if (history.length === 0) return false
+    const next = Math.max(0, Math.min(history.length - 1, historyIndex() + direction))
+    setHistoryIndex(next)
+    const value = history[next] ?? ""
+    promptRef?.setText(value)
+    setPromptText(value)
+    return true
+  }
+
+  const disarmLeader = () => {
+    if (leaderTimer) clearTimeout(leaderTimer)
+    leaderTimer = undefined
+    setLeaderArmed(false)
+  }
+
+  const handleLeader = (name: string) => {
+    disarmLeader()
+    if (name === "m") void openModels()
+    else if (name === "a") void openAgents()
+    else if (name === "n") void newSession()
+    else if (name === "l" || name === "s") void openResume(true)
+    else if (name === "r") {
+      openOverlay(
+        { kind: "input", title: "Rename session", value: session().title, hint: "new title", action: "rename" },
+        [],
+        session().title,
+      )
+    } else if (name === "x") void exportConversation()
+    else if (name === "b") setSidebarVisible((current) => !current)
+    else if (name === "q") process.exit(0)
+  }
+
   const selectCurrentOption = () => {
     const current = overlay()
-    if (current?.kind === "connect") {
+    if (!current) return
+    if (current.kind === "connect") {
       void connectProvider(overlayQuery())
+      return
+    }
+    if (current.kind === "input") {
+      if (current.action === "rename") void renameCurrentSession(overlayQuery())
+      return
+    }
+    if (current.kind === "confirm") {
+      if (current.action === "delete" && filteredOptions()[overlayIndex()]?.value === "yes") void deleteCurrentSession()
+      else closeOverlay()
+      return
+    }
+    if (current.kind === "commands") {
+      const option = filteredOptions()[overlayIndex()]
+      const raw = overlayQuery().trim()
+      const exact = COMMANDS.some((command) => command.value === raw)
+      const command = raw.startsWith("/") && (exact || raw.includes(" ") || !option) ? raw : option?.value
+      closeOverlay()
+      // Defer so the palette input's final change events cannot leak into the next overlay.
+      if (command) queueMicrotask(() => void runCommand(command))
       return
     }
     const option = filteredOptions()[overlayIndex()]
     if (!option?.value) return
-    if (current?.kind === "commands") void runCommand(option.value)
-    else if (current?.kind === "models") void selectModel(option.value)
-    else if (current?.kind === "resume") void resumeSession(option.value)
+    if (current.kind === "models") void selectModel(option.value)
+    else if (current.kind === "resume") void resumeSession(option.value)
+    else if (current.kind === "agents") void selectAgent(option.value)
   }
 
   const applyEvent = (event: Event) => {
@@ -677,16 +1031,18 @@ export function App(props: AppProps) {
       case "session.updated":
         setSession(event.session)
         setMode(event.session.mode)
+        setAgentId(event.session.agentId)
         setModelId(event.session.modelId)
         return
       case "session.cleared":
         setBlocks([])
         currentAssistantId = undefined
+        currentReasoningId = undefined
         setBusy(false)
         setElapsed(0)
         setStatus("Conversation cleared")
         return
-      case "session.status": {
+      case "session.status":
         if (event.status === "running") {
           startedAt ||= Date.now()
           setBusy(true)
@@ -695,7 +1051,6 @@ export function App(props: AppProps) {
           finishRun(event.status === "error" ? "error" : event.status === "interrupted" ? "interrupted" : "idle")
         }
         return
-      }
       case "model.changed":
         setModelId(event.modelId)
         return
@@ -714,6 +1069,7 @@ export function App(props: AppProps) {
             text: "",
             status: "streaming",
             modelId: modelId(),
+            agentId: agentId(),
             startedAt: Date.now(),
           })
         }
@@ -724,16 +1080,14 @@ export function App(props: AppProps) {
         )
         return
       case "model.stream.finished":
-        if (currentAssistantId) {
-          updateBlock(currentAssistantId, { status: "done", finishedAt: Date.now() })
-        }
+        if (currentAssistantId) updateBlock(currentAssistantId, { status: "done", finishedAt: Date.now() })
+        if (currentReasoningId) updateBlock(currentReasoningId, { status: "done", finishedAt: Date.now() })
+        currentAssistantId = undefined
+        currentReasoningId = undefined
         return
       case "usage.updated":
         if (currentAssistantId) {
-          updateBlock(currentAssistantId, {
-            inputTokens: event.inputTokens,
-            outputTokens: event.outputTokens,
-          })
+          updateBlock(currentAssistantId, { inputTokens: event.inputTokens, outputTokens: event.outputTokens })
         }
         return
       case "tool.call.started":
@@ -750,7 +1104,7 @@ export function App(props: AppProps) {
       case "tool.call.finished": {
         const target =
           [...blocks()].reverse().find((block) => block.callId === event.callId) ??
-          [...blocks()].reverse().find((block) => block.kind === "tool" && !block.finishedAt)
+          [...blocks()].reverse().find((block) => block.kind === "tool" && block.status === "running")
         if (target) {
           updateBlock(target.id, {
             status: event.ok ? "done" : "error",
@@ -776,9 +1130,6 @@ export function App(props: AppProps) {
         return
       case "models.updated":
         setModelsCache(event.models)
-        if (overlay()?.kind === "models" && options().every((option) => !option.value)) {
-          setOptions(event.models.map((model) => ({ label: model.name, value: model.id, hint: model.provider })))
-        }
         return
       case "status.updated":
         setStatus(event.text)
@@ -787,34 +1138,114 @@ export function App(props: AppProps) {
         finishRun("error")
         systemBlock(event.message, "error")
         return
-      default:
+      default: {
+        // New event shapes arrive through the generated client before the local
+        // discriminated union is regenerated; handle reasoning defensively.
+        const candidate = event as { type?: string; text?: string }
+        if (candidate.type === "reasoning.delta") {
+          if (!currentReasoningId) {
+            currentReasoningId = newId("blk")
+            appendBlock({
+              id: currentReasoningId,
+              kind: "reasoning",
+              title: "Thought",
+              text: "",
+              status: "streaming",
+              startedAt: Date.now(),
+            })
+          }
+          const text = candidate.text ?? ""
+          setBlocks((current) =>
+            current.map((block) => (block.id === currentReasoningId ? { ...block, text: block.text + text } : block)),
+          )
+        }
         return
+      }
+    }
+  }
+
+  const reloadSession = async () => {
+    try {
+      const detail = await props.client.getSession(sessionId())
+      setSession(detail.session)
+      setMode(detail.session.mode)
+      setAgentId(detail.session.agentId)
+      setModelId(detail.session.modelId)
+      setBlocks(blocksFromDetail(detail))
+      currentAssistantId = undefined
+      currentReasoningId = undefined
+    } catch {
+      // A transient reconnect failure should not disturb the visible transcript.
+    }
+  }
+
+  const subscribeEvents = async (controller: AbortController) => {
+    try {
+      for await (const event of props.client.events(controller.signal)) applyEvent(event)
+    } catch {
+      if (!controller.signal.aborted) {
+        await reloadSession()
+        setStatus("Reconnecting")
+      }
+    } finally {
+      if (!controller.signal.aborted && eventController === controller) {
+        reconnectTimer = setTimeout(() => {
+          eventController = new AbortController()
+          void subscribeEvents(eventController!)
+        }, 800)
+      }
     }
   }
 
   onMount(() => {
-    const controller = new AbortController()
-    void (async () => {
-      try {
-        for await (const event of props.client.events(controller.signal)) applyEvent(event)
-      } catch (error) {
-        if (!controller.signal.aborted) {
-          systemBlock(`Event stream closed: ${error instanceof Error ? error.message : String(error)}`, "error")
-        }
-      }
-    })()
+    eventController = new AbortController()
+    void subscribeEvents(eventController)
     void props.client
       .context(props.projectPath)
       .then((result) => setContextText(result.text))
       .catch(() => {})
+    void props.client
+      .models()
+      .then((models) => setModelsCache(models))
+      .catch(() => {})
+    void props.client
+      .agents()
+      .then((agents) => setAgentsCache(agents))
+      .catch(() => {})
     if (overlay()?.kind === "permission") queueMicrotask(() => permissionRef?.focus())
-    else if (overlay()?.kind === "text" || overlay()?.kind === "permission") queueMicrotask(() => {})
     else if (overlay()) focusOverlayInput()
     else focusPrompt()
-    onCleanup(() => controller.abort())
+  })
+
+  onCleanup(() => {
+    eventController?.abort()
+    if (leaderTimer) clearTimeout(leaderTimer)
+    if (reconnectTimer) clearTimeout(reconnectTimer)
   })
 
   useKeyboard((key) => {
+    if (leaderArmed()) {
+      key.preventDefault()
+      handleLeader(key.name.toLowerCase())
+      return
+    }
+    if (key.ctrl && key.name === "x") {
+      key.preventDefault()
+      setLeaderArmed(true)
+      if (leaderTimer) clearTimeout(leaderTimer)
+      leaderTimer = setTimeout(disarmLeader, 1500)
+      return
+    }
+    if (key.ctrl && key.name === "p") {
+      key.preventDefault()
+      openCommands()
+      return
+    }
+    if (key.ctrl && key.name === "o") {
+      key.preventDefault()
+      void openResume(true)
+      return
+    }
     const current = overlay()
     if (current?.kind === "text" && (key.name === "escape" || key.name === "return")) {
       key.preventDefault()
@@ -824,6 +1255,101 @@ export function App(props: AppProps) {
     if (current?.kind === "permission" && key.name === "escape") {
       key.preventDefault()
       void answerPermission("deny")
+      return
+    }
+    if (current?.kind === "confirm") {
+      if (key.name === "escape") {
+        key.preventDefault()
+        closeOverlay()
+        return
+      }
+      if (key.name === "enter" || key.name === "return" || key.name === "kpenter") {
+        key.preventDefault()
+        selectCurrentOption()
+        return
+      }
+      if (key.name === "down" || key.name === "up") {
+        key.preventDefault()
+        const count = Math.max(filteredOptions().length, 1)
+        const delta = key.name === "down" ? 1 : -1
+        setOverlayIndex((index) => (index + delta + count) % count)
+        return
+      }
+      return
+    }
+    if (current) return
+
+    if (mentions().length > 0) {
+      if (key.name === "down") {
+        key.preventDefault()
+        setMentionIndex((index) => (index + 1) % mentions().length)
+        return
+      }
+      if (key.name === "up") {
+        key.preventDefault()
+        setMentionIndex((index) => (index - 1 + mentions().length) % mentions().length)
+        return
+      }
+      if (key.name === "escape") {
+        key.preventDefault()
+        setMentions([])
+        return
+      }
+      if (key.name === "enter" || key.name === "return" || key.name === "kpenter") {
+        key.preventDefault()
+        insertMention()
+        return
+      }
+    }
+    if (
+      (key.name === "enter" || key.name === "return" || key.name === "kpenter" || key.name === "linefeed") &&
+      !key.shift
+    ) {
+      key.preventDefault()
+      void submitPrompt()
+      return
+    }
+    if (key.ctrl && key.name === "u") {
+      key.preventDefault()
+      promptRef?.setText("")
+      setPromptText("")
+      return
+    }
+    if (key.name === "up" && promptText().length === 0 && recallHistory(-1)) {
+      key.preventDefault()
+      return
+    }
+    if (key.name === "down" && promptText().length === 0 && recallHistory(1)) {
+      key.preventDefault()
+      return
+    }
+    if (key.ctrl && key.name === "j") {
+      key.preventDefault()
+      promptRef?.setText(`${promptRef?.plainText ?? ""}\n`)
+      setPromptText(promptRef?.plainText ?? "")
+      return
+    }
+    if (key.shift && key.name === "tab") {
+      key.preventDefault()
+      cycleAgent()
+      return
+    }
+    if (key.name === "tab" && !key.shift) {
+      key.preventDefault()
+      void toggleMode()
+      return
+    }
+    if (key.name === "escape") {
+      key.preventDefault()
+      void interrupt()
+      return
+    }
+    if (key.name === "/" && (promptRef?.plainText ?? "").trim() === "") {
+      key.preventDefault()
+      // The textarea may have already inserted the slash; the palette owns it now.
+      promptRef?.setText("")
+      setPromptText("")
+      openCommands("/")
     }
   })
 
@@ -835,239 +1361,323 @@ export function App(props: AppProps) {
   const overlayHeight = () => {
     const current = overlay()
     if (!current) return 0
-    if (current.kind === "text") return Math.max(12, Math.floor(dimensions().height * 0.65))
-    if (current.kind === "connect") return 12
-    if (current.kind === "permission") return 14
-    return Math.max(12, Math.min(17, 7 + filteredOptions().length))
+    if (current.kind === "text") return Math.max(10, Math.min(38, dimensions().height - 4))
+    if (current.kind === "permission") return 16
+    if (current.kind === "connect" || current.kind === "input") return 12
+    if (current.kind === "confirm") return 11
+    return Math.max(12, Math.min(24, 8 + filteredOptions().length * 2))
   }
 
   const overlayTitle = () => {
     const current = overlay()
     if (!current) return ""
     if (current.kind === "commands") return "Commands"
-    if (current.kind === "models") return `Models (${modelsCache().length})`
+    if (current.kind === "models") return "Switch model"
     if (current.kind === "connect") return "Connect provider"
-    if (current.kind === "resume") return "Resume session"
+    if (current.kind === "resume") return sessionScopeAll() ? "Recent sessions and projects" : "Sessions for project"
+    if (current.kind === "agents") return "Switch agent"
     if (current.kind === "text") return current.title
-    return "Permission required"
+    if (current.kind === "permission") return "Permission required"
+    if (current.kind === "input") return current.title
+    return current.title
   }
 
   const overlayPlaceholder = () => {
     const current = overlay()
     if (!current) return ""
     if (current.kind === "connect") return "provider key-or-url"
-    if (current.kind === "models") return "Filter models…"
-    if (current.kind === "resume") return "Filter sessions…"
-    return "Filter commands…"
+    if (current.kind === "input") return current.hint
+    return "Search"
   }
 
-  return (
-    <box width="100%" height="100%" backgroundColor={theme.background} flexDirection="column" padding={1} gap={1}>
-      <box height={1} flexDirection="row" gap={2} alignItems="center">
-        <text fg={theme.text}>lavocode</text>
-        <text fg={theme.textFaint}>/</text>
-        <text fg={theme.text}>{mode()}</text>
-        <text fg={theme.textMuted}>{modelId()}</text>
-        <For each={one(busy() ? nucleusFrame(tick()) : undefined)}>
-          {(frame) => <text fg={theme.accent}>{frame}</text>}
-        </For>
-        <text fg={theme.textFaint}>{formatElapsed(elapsed())}</text>
+  const Composer = () => (
+    <box width={composerWidth()} flexDirection="column">
+      <box flexDirection="row" gap={1}>
+        <text fg={theme.borderStrong}>┃</text>
+        <textarea
+          ref={(element) => {
+            promptRef = element ?? undefined
+          }}
+          flexGrow={1}
+          focused={!overlay()}
+          height={promptHeight()}
+          wrapMode="word"
+          placeholder="Ask anything…"
+          placeholderColor={theme.textFaint}
+          textColor={theme.text}
+          backgroundColor={theme.background}
+          focusedBackgroundColor={theme.background}
+          focusedTextColor={theme.text}
+          keyBindings={PROMPT_KEY_BINDINGS}
+          onSubmit={() => void submitPrompt()}
+          onContentChange={(value) => {
+            const text = typeof value === "string" ? value : (promptRef?.plainText ?? "")
+            setPromptText(text)
+            queueMicrotask(() => void refreshMentions(text))
+          }}
+        />
       </box>
+      <box flexDirection="row">
+        <text fg={theme.borderStrong}>╹</text>
+        <text fg={theme.border}>{"▀".repeat(Math.max(8, composerWidth() - 2))}</text>
+      </box>
+      <box height={1} flexDirection="row" gap={2} alignItems="center">
+        <text fg={theme.accent}>{mode()}</text>
+        <text fg={theme.textMuted}>{modelName(modelId())}</text>
+        <For each={one(promptText().startsWith("!") ? true : undefined)}>
+          {() => <text fg={theme.text}>shell</text>}
+        </For>
+        <For each={one(busy() ? true : undefined)}>
+          {() => <text fg={theme.textFaint}>{nucleusFrame(tick())}</text>}
+        </For>
+      </box>
+    </box>
+  )
 
-      <box flexGrow={1} flexDirection="row" gap={1}>
-        <box flexGrow={1} flexDirection="column" gap={1}>
-          <scrollbox
-            ref={(element) => {
-              scrollRef = element ?? undefined
-            }}
-            flexGrow={1}
-            border
-            borderColor={theme.border}
-            padding={1}
-          >
-            <For each={one(blocks().length === 0 ? true : undefined)}>
-              {() => (
-                <box flexGrow={1} flexDirection="column" alignItems="center" justifyContent="center" gap={1}>
-                  <text fg={theme.accent}>LAVOCODE</text>
-                  <text fg={theme.textMuted}>monochrome terminal coding agent</text>
-                  <text fg={theme.textFaint}>● • · · ·</text>
-                  <text fg={theme.textFaint}>Ask a question, or type /help to see commands</text>
-                  <text fg={theme.textFaint}>@general &lt;task&gt; for the research agent</text>
-                </box>
-              )}
-            </For>
-            <For each={blocks()}>
-              {(block) => (
-                <box
-                  border
-                  borderColor={block.tone === "error" ? theme.borderStrong : theme.border}
-                  padding={1}
-                  flexDirection="column"
-                  gap={1}
-                >
-                  <box flexDirection="row" gap={1}>
-                    <text fg={block.kind === "tool" ? theme.textMuted : theme.text}>
-                      {`${block.title ?? block.kind} ${block.status ? statusMark(block.status) : ""}`.trim()}
-                    </text>
-                    <For each={one(block.modelId)}>{(value) => <text fg={theme.textFaint}>{value}</text>}</For>
-                    <For
-                      each={one(
-                        block.startedAt && block.finishedAt
-                          ? formatElapsed(block.finishedAt - block.startedAt)
-                          : undefined,
-                      )}
-                    >
-                      {(value) => <text fg={theme.textFaint}>{value}</text>}
-                    </For>
-                    <For
-                      each={one(
-                        block.inputTokens !== undefined || block.outputTokens !== undefined
-                          ? `↑${block.inputTokens ?? 0} ↓${block.outputTokens ?? 0}`
-                          : undefined,
-                      )}
-                    >
-                      {(value) => <text fg={theme.textFaint}>{value}</text>}
-                    </For>
-                  </box>
-                  <For each={one(block.text || undefined)}>
-                    {(value) => (
-                      <text fg={block.tone === "error" ? theme.error : theme.text} wrapMode="word">
-                        {value}
-                      </text>
-                    )}
-                  </For>
-                  <For each={one(block.detail ? block.detail.slice(0, 600) : undefined)}>
-                    {(value) => (
-                      <text fg={theme.textFaint} wrapMode="word">
-                        {value}
-                      </text>
-                    )}
-                  </For>
-                </box>
-              )}
-            </For>
-          </scrollbox>
-
-          <box height={1} flexDirection="row" gap={2} alignItems="center">
-            <text fg={busy() ? theme.accent : theme.textMuted}>{status()}</text>
-            <For each={toolTrail()}>
-              {(tool) => (
-                <text fg={tool.status === "error" ? theme.error : theme.textMuted}>
-                  {`${tool.title ?? "tool"} ${statusMark(tool.status)}`}
+  const MessageBlock = (item: { block: Block }) => {
+    const block = item.block
+    if (block.kind === "user") {
+      return (
+        <box flexDirection="row" gap={1}>
+          <text fg={theme.borderStrong}>┃</text>
+          <box flexDirection="column" flexGrow={1}>
+            <For each={textLines(block.text)}>
+              {(line) => (
+                <text fg={theme.text} wrapMode="word">
+                  {line}
                 </text>
               )}
             </For>
-            <For each={one(busy() ? true : undefined)}>{() => <text fg={theme.textFaint}>esc to interrupt</text>}</For>
-          </box>
-
-          <box border borderColor={theme.border} padding={1} flexDirection="column" gap={0}>
-            <box height={1} flexDirection="row" justifyContent="space-between">
-              <text fg={theme.textMuted}>{`${mode()} · ${modelId()}`}</text>
-              <text fg={theme.textFaint}>enter send · shift+enter newline</text>
-            </box>
-            <textarea
-              ref={(element) => {
-                promptRef = element ?? undefined
-              }}
-              focused={!overlay()}
-              height={2}
-              wrapMode="word"
-              placeholder="Ask Lavocode, or type / for commands"
-              placeholderColor={theme.textFaint}
-              textColor={theme.text}
-              backgroundColor={theme.surfaceRaised}
-              focusedBackgroundColor={theme.surfaceRaised}
-              focusedTextColor={theme.text}
-              keyBindings={PROMPT_KEY_BINDINGS}
-              onSubmit={() => void submitPrompt()}
-              onContentChange={(value) =>
-                queueMicrotask(
-                  () => void refreshMentions(typeof value === "string" ? value : (promptRef?.plainText ?? "")),
-                )
-              }
-              onKeyDown={(key) => {
-                if (mentions().length > 0) {
-                  if (key.name === "down") {
-                    key.preventDefault()
-                    setMentionIndex((current) => (current + 1) % mentions().length)
-                    return
-                  }
-                  if (key.name === "up") {
-                    key.preventDefault()
-                    setMentionIndex((current) => (current - 1 + mentions().length) % mentions().length)
-                    return
-                  }
-                  if (key.name === "escape") {
-                    key.preventDefault()
-                    setMentions([])
-                    return
-                  }
-                }
-                if (key.ctrl && key.name === "p") {
-                  key.preventDefault()
-                  openCommands()
-                  return
-                }
-                if (key.name === "tab") {
-                  key.preventDefault()
-                  void toggleMode()
-                  return
-                }
-                if (key.name === "escape") {
-                  key.preventDefault()
-                  void interrupt()
-                  return
-                }
-                if (key.name === "/" && (promptRef?.plainText ?? "").trim() === "") {
-                  key.preventDefault()
-                  openCommands()
-                }
-              }}
-            />
           </box>
         </box>
-
-        <For each={wide() ? [true] : []}>
-          {() => (
-            <box width={34} border borderColor={theme.border} padding={1} flexDirection="column" gap={1}>
-              <text fg={theme.text}>Session</text>
-              <text fg={theme.textMuted}>{shortId(sessionId())}</text>
-              <text fg={theme.textFaint}>{session().title}</text>
-              <text fg={theme.text}>Context</text>
-              <text fg={theme.textMuted}>{`${contextText().length} chars`}</text>
-              <For each={one(lastAssistant())}>
-                {(assistant) => (
-                  <text fg={theme.textMuted}>
-                    {`tokens ↑${assistant.inputTokens ?? 0} ↓${assistant.outputTokens ?? 0}`}
-                  </text>
-                )}
-              </For>
-              <text fg={theme.text}>Workspace</text>
-              <text fg={theme.textFaint}>{props.projectPath.split("/").at(-1) ?? props.projectPath}</text>
-              <text fg={theme.text}>Tools</text>
-              <For
-                each={toolTrail().length > 0 ? toolTrail() : [{ id: "none", title: "none", status: "done" as const }]}
-              >
-                {(tool) => <text fg={theme.textMuted}>{`${tool.title ?? "tool"} ${statusMark(tool.status)}`}</text>}
-              </For>
-            </box>
+      )
+    }
+    if (block.kind === "tool") {
+      return (
+        <box flexDirection="column" gap={0}>
+          <box flexDirection="row" gap={1}>
+            <text fg={block.status === "error" ? theme.error : theme.textMuted}>
+              {`${block.status === "running" ? nucleusFrame(tick()) : statusMark(block.status)} ${block.title ?? "tool"}`}
+            </text>
+            <For
+              each={one(
+                block.finishedAt && block.startedAt ? formatElapsed(block.finishedAt - block.startedAt) : undefined,
+              )}
+            >
+              {(value) => <text fg={theme.textFaint}>{value}</text>}
+            </For>
+          </box>
+          <For each={one(truncate(block.detail || block.text, 160))}>
+            {(value) => (
+              <text fg={theme.textFaint} wrapMode="word">
+                {value}
+              </text>
+            )}
+          </For>
+        </box>
+      )
+    }
+    if (block.kind === "reasoning") {
+      return (
+        <box flexDirection="column" gap={0}>
+          <box flexDirection="row" gap={1}>
+            <text fg={theme.textMuted}>+</text>
+            <text fg={theme.textMuted}>Thought</text>
+            <For
+              each={one(
+                block.finishedAt && block.startedAt ? formatElapsed(block.finishedAt - block.startedAt) : undefined,
+              )}
+            >
+              {(value) => <text fg={theme.textFaint}>{value}</text>}
+            </For>
+          </box>
+          <For each={textLines(block.text)}>
+            {(line) => (
+              <text fg={theme.textFaint} wrapMode="word">
+                {line}
+              </text>
+            )}
+          </For>
+        </box>
+      )
+    }
+    if (block.kind === "system") {
+      return (
+        <box flexDirection="column" gap={0}>
+          <text fg={block.tone === "error" ? theme.error : theme.textMuted}>{block.title ?? "System"}</text>
+          <For each={textLines(block.text)}>
+            {(line) => (
+              <text fg={block.tone === "error" ? theme.error : theme.textMuted} wrapMode="word">
+                {line}
+              </text>
+            )}
+          </For>
+        </box>
+      )
+    }
+    return (
+      <box flexDirection="column" gap={0}>
+        <For each={textLines(block.text)}>
+          {(line) => (
+            <text fg={theme.text} wrapMode="word">
+              {line}
+            </text>
           )}
         </For>
+        <box flexDirection="row" gap={1}>
+          <text fg={theme.textMuted}>{mode()}</text>
+          <text fg={theme.textMuted}>{modelName(block.modelId ?? modelId())}</text>
+          <For
+            each={one(
+              block.finishedAt && block.startedAt ? formatElapsed(block.finishedAt - block.startedAt) : undefined,
+            )}
+          >
+            {(value) => <text fg={theme.textFaint}>{value}</text>}
+          </For>
+          <For
+            each={one(
+              block.outputTokens !== undefined || block.inputTokens !== undefined
+                ? `↑${block.inputTokens ?? 0} ↓${block.outputTokens ?? 0}`
+                : undefined,
+            )}
+          >
+            {(value) => <text fg={theme.textFaint}>{value}</text>}
+          </For>
+          <For each={one(block.status === "streaming" && busy() ? nucleusFrame(tick()) : undefined)}>
+            {(frame) => <text fg={theme.accent}>{frame}</text>}
+          </For>
+        </box>
       </box>
+    )
+  }
 
-      <box height={1} flexDirection="row" justifyContent="space-between">
-        <text fg={theme.textFaint}>tab mode · ctrl+p commands · @ files · / commands</text>
-        <text fg={theme.textFaint}>lavocode</text>
-      </box>
+  return (
+    <box width="100%" height="100%" backgroundColor={theme.background} flexDirection="column">
+      <For each={one(blocks().length === 0 && !busy() ? true : undefined)}>
+        {() => (
+          <box flexGrow={1} flexDirection="column" alignItems="center" justifyContent="center" gap={1}>
+            <box flexDirection="column" alignItems="center">
+              <text fg={theme.accent}>▄</text>
+              <text fg={theme.accent}>█▀▀█ █▀▀█ █▀▀█ █▀▀▄ █▀▀▀ █▀▀█ █▀▀█ █▀▀█</text>
+              <text fg={theme.accent}>█ █ █ █ █▀▀▀ █ █ █ █ █ █ █ █▀▀▀</text>
+              <text fg={theme.accent}>▀▀▀▀ █▀▀▀ ▀▀▀▀ ▀▀▀▀ ▀▀▀▀ ▀▀▀▀ ▀▀▀▀ ▀▀▀▀</text>
+            </box>
+            <text fg={theme.textFaint}>● • · · ·</text>
+            <text fg={theme.textMuted}>lavocode {VERSION}</text>
+            <box height={1} />
+            <Composer />
+            <box height={1} flexDirection="row" gap={2}>
+              <text fg={theme.textFaint}>{props.projectPath}</text>
+              <text fg={theme.textFaint}>shift+tab agents</text>
+              <text fg={theme.textFaint}>ctrl+p commands</text>
+            </box>
+          </box>
+        )}
+      </For>
+
+      <For each={one(blocks().length > 0 || busy() ? true : undefined)}>
+        {() => (
+          <box flexGrow={1} flexDirection="column">
+            <box height={1} flexDirection="row" gap={1} alignItems="center" padding={1}>
+              <For each={one(busy() ? nucleusFrame(tick()) : undefined)}>
+                {(frame) => <text fg={theme.accent}>{frame}</text>}
+              </For>
+              <text fg={theme.text}>{session().title}</text>
+              <text fg={theme.textFaint}>{shortId(sessionId())}</text>
+              <text fg={theme.textFaint}>{formatElapsed(elapsed())}</text>
+            </box>
+
+            <box flexGrow={1} flexDirection="row" padding={1}>
+              <box flexGrow={1} flexDirection="column" gap={1}>
+                <scrollbox
+                  ref={(element) => {
+                    scrollRef = element ?? undefined
+                  }}
+                  flexGrow={1}
+                  padding={1}
+                >
+                  <For each={blocks()}>{(block) => <MessageBlock block={block} />}</For>
+                  <For each={one(busy() && blocks().length === 0 ? true : undefined)}>
+                    {() => (
+                      <box flexDirection="row" gap={1}>
+                        <text fg={theme.accent}>{nucleusFrame(tick())}</text>
+                        <text fg={theme.textMuted}>Working</text>
+                        <text fg={theme.textFaint}>esc interrupt</text>
+                      </box>
+                    )}
+                  </For>
+                </scrollbox>
+                <Composer />
+              </box>
+
+              <For each={showSidebar() ? [true] : []}>
+                {() => (
+                  <box width={36} padding={1} flexDirection="column" gap={0}>
+                    <text fg={theme.text}>{session().title}</text>
+                    <text fg={theme.textFaint}>{formatSessionDate(session())}</text>
+                    <text fg={theme.text}>Context</text>
+                    <text fg={theme.textMuted}>{`${contextTokens().toLocaleString()} tokens`}</text>
+                    <text
+                      fg={theme.textFaint}
+                    >{`${Math.min(100, Math.round((contextTokens() / 200000) * 100))}% used`}</text>
+                    <text fg={theme.text}>Getting started</text>
+                    <text fg={theme.textMuted}>Lavocode includes free models so you can start immediately.</text>
+                    <text fg={theme.textMuted}>Connect from free, BYOK, or local providers.</text>
+                    <text fg={theme.textMuted}>Connect provider /connect</text>
+                    <text fg={theme.text}>Session</text>
+                    <text fg={theme.textMuted}>{`agent  ${agentId()}`}</text>
+                    <text fg={theme.textMuted}>{`model  ${modelName(modelId())}`}</text>
+                    <text fg={theme.textMuted}>{`mode   ${mode()}`}</text>
+                    <text fg={theme.text}>Tools</text>
+                    <For
+                      each={
+                        toolTrail().length > 0
+                          ? toolTrail()
+                          : [{ id: "none", kind: "tool" as const, title: "none", text: "", status: "done" as const }]
+                      }
+                    >
+                      {(tool) => (
+                        <text fg={theme.textMuted}>
+                          {`${tool.status === "running" ? nucleusFrame(tick()) : statusMark(tool.status)} ${tool.title ?? "tool"}`}
+                        </text>
+                      )}
+                    </For>
+                  </box>
+                )}
+              </For>
+            </box>
+
+            <box height={1} flexDirection="row" alignItems="center" gap={2} padding={1}>
+              <For each={one(busy() ? nucleusFrame(tick()) : undefined)}>
+                {(frame) => <text fg={theme.accent}>{frame}</text>}
+              </For>
+              <text fg={busy() ? theme.text : theme.textMuted}>{status()}</text>
+              <For each={one(busy() ? true : undefined)}>{() => <text fg={theme.textFaint}>esc interrupt</text>}</For>
+              <text fg={theme.textFaint}>{`${contextTokens()} tokens`}</text>
+              <text fg={theme.textFaint}>ctrl+p commands</text>
+            </box>
+          </box>
+        )}
+      </For>
+
+      <For each={one(blocks().length === 0 && !busy() ? true : undefined)}>
+        {() => (
+          <box height={1} flexDirection="row" justifyContent="space-between" padding={1}>
+            <text fg={theme.textFaint}>{props.projectPath}</text>
+            <text fg={theme.textMuted}>{status()}</text>
+            <text fg={theme.textFaint}>{VERSION}</text>
+          </box>
+        )}
+      </For>
 
       <For each={mentions().length > 0 ? [true] : []}>
         {() => (
           <box
             position="absolute"
-            left="12%"
-            top="50%"
-            width="76%"
-            height={Math.min(mentions().length + 5, 12)}
+            left={Math.floor(dimensions().width * 0.1)}
+            top={Math.max(2, dimensions().height - promptHeight() - mentions().length - 6)}
+            width={Math.min(70, dimensions().width - 16)}
+            height={Math.min(mentions().length + 4, 12)}
             backgroundColor={theme.surfaceRaised}
             border
             borderColor={theme.borderStrong}
@@ -1096,9 +1706,9 @@ export function App(props: AppProps) {
         {(current) => (
           <box
             position="absolute"
-            left="18%"
-            top="16%"
-            width="64%"
+            left={overlayLeft()}
+            top={Math.max(1, Math.floor((dimensions().height - overlayHeight()) / 2))}
+            width={overlayWidth()}
             height={overlayHeight()}
             backgroundColor={theme.surfaceRaised}
             border
@@ -1107,12 +1717,21 @@ export function App(props: AppProps) {
             flexDirection="column"
             gap={1}
           >
-            <For each={one(overlay() ? true : undefined)}>{() => <text fg={theme.text}>{overlayTitle()}</text>}</For>
+            <box height={1} flexDirection="row" justifyContent="space-between">
+              <text fg={theme.text}>{overlayTitle()}</text>
+              <text fg={theme.textFaint}>esc</text>
+            </box>
 
             <For each={one(current.kind === "text" ? current.text : undefined)}>
               {(value) => (
-                <scrollbox flexGrow={1} border borderColor={theme.border} padding={1}>
-                  <For each={textLines(value)}>{(line) => <text fg={theme.textMuted}>{line}</text>}</For>
+                <scrollbox flexGrow={1} padding={1}>
+                  <For each={textLines(value)}>
+                    {(line) => (
+                      <text fg={theme.textMuted} wrapMode="word">
+                        {line}
+                      </text>
+                    )}
+                  </For>
                 </scrollbox>
               )}
             </For>
@@ -1152,55 +1771,85 @@ export function App(props: AppProps) {
             <For each={one(current.kind !== "text" && current.kind !== "permission" ? true : undefined)}>
               {() => (
                 <box flexDirection="column" gap={1} flexGrow={1}>
-                  <input
-                    ref={(element) => {
-                      overlayInputRef = element ?? undefined
-                    }}
-                    focused
-                    value={overlayQuery()}
-                    placeholder={overlayPlaceholder()}
-                    placeholderColor={theme.textFaint}
-                    textColor={theme.text}
-                    backgroundColor={theme.surface}
-                    onInput={(value) => setOverlayQuery(value)}
-                    onChange={(value) => setOverlayQuery(value)}
-                    onContentChange={(value) =>
-                      setOverlayQuery(typeof value === "string" ? value : (overlayInputRef?.plainText ?? ""))
-                    }
-                    onSubmit={() => selectCurrentOption()}
-                    onKeyDown={(key) => {
-                      if (key.name === "escape") {
-                        key.preventDefault()
-                        closeOverlay()
-                        return
-                      }
-                      if (key.name === "down") {
-                        key.preventDefault()
-                        setOverlayIndex((index) => (index + 1) % Math.max(filteredOptions().length, 1))
-                        return
-                      }
-                      if (key.name === "up") {
-                        key.preventDefault()
-                        setOverlayIndex(
-                          (index) =>
-                            (index - 1 + Math.max(filteredOptions().length, 1)) % Math.max(filteredOptions().length, 1),
-                        )
-                      }
-                    }}
-                  />
-                  <For each={filteredOptions()}>
-                    {(option, index) => (
-                      <box
-                        height={1}
-                        backgroundColor={index() === overlayIndex() ? theme.inverseBackground : theme.surface}
-                      >
-                        <text fg={index() === overlayIndex() ? theme.inverseText : theme.textMuted}>
-                          {`  ${option.label}${option.hint ? `  ${option.hint}` : ""}`}
-                        </text>
+                  <For each={one(current.kind !== "confirm" ? true : undefined)}>
+                    {() => (
+                      <input
+                        ref={(element) => {
+                          overlayInputRef = element ?? undefined
+                        }}
+                        focused
+                        value={overlayQuery()}
+                        placeholder={overlayPlaceholder()}
+                        placeholderColor={theme.textFaint}
+                        textColor={theme.text}
+                        backgroundColor={theme.surface}
+                        onInput={(value) => setOverlayQuery(value)}
+                        onChange={(value) => setOverlayQuery(value)}
+                        onContentChange={(value) =>
+                          setOverlayQuery(typeof value === "string" ? value : (overlayInputRef?.plainText ?? ""))
+                        }
+                        onSubmit={() => selectCurrentOption()}
+                        onKeyDown={(key) => {
+                          if (key.name === "escape") {
+                            key.preventDefault()
+                            closeOverlay()
+                            return
+                          }
+                          if (current.kind === "resume" && key.ctrl && key.name === "a") {
+                            key.preventDefault()
+                            void openResume(!sessionScopeAll())
+                            return
+                          }
+                          if (key.name === "down") {
+                            key.preventDefault()
+                            setOverlayIndex((index) => (index + 1) % Math.max(filteredOptions().length, 1))
+                            return
+                          }
+                          if (key.name === "up") {
+                            key.preventDefault()
+                            setOverlayIndex(
+                              (index) =>
+                                (index - 1 + Math.max(filteredOptions().length, 1)) %
+                                Math.max(filteredOptions().length, 1),
+                            )
+                          }
+                        }}
+                      />
+                    )}
+                  </For>
+
+                  <For each={one(current.kind === "confirm" ? current.message : undefined)}>
+                    {(value) => <text fg={theme.textMuted}>{value}</text>}
+                  </For>
+
+                  <For each={optionSections()}>
+                    {(section) => (
+                      <box flexDirection="column" gap={0}>
+                        <text fg={theme.textFaint}>{section.name}</text>
+                        <For each={section.options}>
+                          {(option) => {
+                            const index = () => filteredOptions().findIndex((item) => item === option)
+                            return (
+                              <box
+                                height={1}
+                                backgroundColor={
+                                  index() === overlayIndex() ? theme.inverseBackground : theme.surfaceRaised
+                                }
+                              >
+                                <text fg={index() === overlayIndex() ? theme.inverseText : theme.textMuted}>
+                                  {`  ${option.label}${option.hint ? `  ${option.hint}` : ""}`}
+                                </text>
+                              </box>
+                            )
+                          }}
+                        </For>
                       </box>
                     )}
                   </For>
-                  <text fg={theme.textFaint}>↑↓ select · enter choose · esc close</text>
+
+                  <For each={one(current.kind === "resume" ? true : undefined)}>
+                    {() => <text fg={theme.textFaint}>ctrl+a all projects · enter open · esc close</text>}
+                  </For>
                 </box>
               )}
             </For>

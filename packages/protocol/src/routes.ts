@@ -31,6 +31,22 @@ export const ModelInput = z.object({ modelId: z.string() })
 export const ContextInput = z.object({ path: z.string() })
 export const FileSearchInput = z.object({ path: z.string(), query: z.string().optional() })
 export const SessionExport = z.object({ markdown: z.string() })
+export const SessionListInput = z.object({
+  projectPath: z.string().optional(),
+  all: z.union([z.boolean(), z.stringbool()]).optional().default(false),
+})
+export const RenameInput = z.object({ title: z.string().min(1).max(200) })
+export const ShellInput = z.object({
+  path: z.string(),
+  command: z.string().min(1),
+  sessionId: z.string().optional(),
+})
+export const AgentInfo = z.object({
+  id: z.string(),
+  name: z.string(),
+  description: z.string(),
+  mode: z.enum(["primary", "subagent"]),
+})
 export const PermissionInput = z.object({ sessionId: z.string().optional() })
 export const PermissionsSummary = z.object({ text: z.string() })
 
@@ -75,6 +91,7 @@ export const routes = {
     method: "GET",
     path: "/session",
     summary: "List sessions",
+    query: SessionListInput,
     response: z.array(Session),
   },
   sessionGet: {
@@ -89,6 +106,19 @@ export const routes = {
     summary: "Send a prompt",
     body: PromptInput.omit({ sessionId: true, projectPath: true }),
     response: Session,
+  },
+  sessionRename: {
+    method: "POST",
+    path: "/session/:id/rename",
+    summary: "Rename a session",
+    body: RenameInput,
+    response: Session,
+  },
+  sessionDelete: {
+    method: "POST",
+    path: "/session/:id/delete",
+    summary: "Delete a session",
+    response: z.object({ ok: z.boolean() }),
   },
   sessionMode: {
     method: "POST",
@@ -134,6 +164,19 @@ export const routes = {
     path: "/models",
     summary: "List models",
     response: z.array(ModelInfo),
+  },
+  agents: {
+    method: "GET",
+    path: "/agents",
+    summary: "List built-in agents",
+    response: z.array(AgentInfo),
+  },
+  shell: {
+    method: "POST",
+    path: "/shell",
+    summary: "Run a shell command in a project directory",
+    body: ShellInput,
+    response: z.object({ ok: z.boolean(), output: z.string() }),
   },
   connect: {
     method: "POST",
@@ -181,6 +224,10 @@ export type ModelInput = z.infer<typeof ModelInput>
 export type ContextInput = z.infer<typeof ContextInput>
 export type FileSearchInput = z.infer<typeof FileSearchInput>
 export type SessionExport = z.infer<typeof SessionExport>
+export type SessionListInput = z.infer<typeof SessionListInput>
+export type RenameInput = z.infer<typeof RenameInput>
+export type ShellInput = z.infer<typeof ShellInput>
+export type AgentInfo = z.infer<typeof AgentInfo>
 export type PermissionInput = z.infer<typeof PermissionInput>
 export type PermissionsSummary = z.infer<typeof PermissionsSummary>
 

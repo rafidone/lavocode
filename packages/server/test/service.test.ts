@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test"
-import { mkdtemp, rm } from "node:fs/promises"
+import { mkdtemp, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { defaultConfig } from "@lavocode/schema"
@@ -8,6 +8,7 @@ import { startService, type LavocodeService } from "../src/service.js"
 const previousHome = process.env.LAVOCODE_HOME
 let home: string | undefined
 let service: LavocodeService | undefined
+const projects: string[] = []
 
 afterEach(async () => {
   await service?.stop()
@@ -16,6 +17,8 @@ afterEach(async () => {
   else process.env.LAVOCODE_HOME = previousHome
   if (home) await rm(home, { recursive: true, force: true })
   home = undefined
+  await Promise.all(projects.map((project) => rm(project, { recursive: true, force: true })))
+  projects.length = 0
 })
 
 describe("local service", () => {
@@ -132,5 +135,185 @@ describe("local service", () => {
     expect(service.config.providers.openrouter?.apiKey).toBe("secret-key")
 
     await rm(projectPath, { recursive: true, force: true })
+  })
+
+  test("lists by stored project root, hides subagents, and renames/deletes sessions", async () => {
+    home = await mkdtemp(join(tmpdir(), "lavocode-service-"))
+    process.env.LAVOCODE_HOME = home
+    const firstProject = await mkdtemp(join(tmpdir(), "lavocode-project-a-"))
+    const otherProject = await mkdtemp(join(tmpdir(), "lavocode-project-b-"))
+    projects.push(firstProject, otherProject)
+    service = await startService({
+      projectPath: firstProject,
+      config: defaultConfig(),
+      token: "test-token",
+      port: 0,
+    })
+    const headers = { authorization: "Bearer test-token", "content-type": "application/json" }
+    const create = async (projectPath: string) => {
+      const response = await fetch(`${service!.info.url}/session`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ projectPath }),
+      })
+      return ((await response.json()) as { id: string }).id
+    }
+    const first = await create(firstProject)
+    const other = await create(otherProject)
+    const subagent = service.store.createSession(firstProject, { title: "Subagent: research" }).id
+
+    const filtered = await fetch(`${service.info.url}/session?projectPath=${encodeURIComponent(firstProject)}`, {
+      headers,
+    })
+    const filteredIds = ((await filtered.json()) as Array<{ id: string }>).map((session) => session.id)
+    expect(filteredIds).toContain(first)
+    expect(filteredIds).not.toContain(other)
+    expect(filteredIds).not.toContain(subagent)
+
+    const all = await fetch(`${service.info.url}/session?all=true`, { headers })
+    expect(((await all.json()) as Array<{ id: string }>).map((session) => session.id)).toEqual(
+      expect.arrayContaining([first, other, subagent]),
+    )
+
+    const renamed = await fetch(`${service.info.url}/session/${first}/rename`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ title: "Renamed" }),
+    })
+    expect(renamed.status).toBe(200)
+    expect(((await renamed.json()) as { title: string }).title).toBe("Renamed")
+
+    const deleted = await fetch(`${service.info.url}/session/${first}/delete`, { method: "POST", headers })
+    expect(deleted.status).toBe(200)
+    expect(await deleted.json()).toEqual({ ok: true })
+    expect(service.store.getSession(first)).toBeUndefined()
+  })
+
+  test("serves built-in agents and scoped, redacted shell output", async () => {
+    home = await mkdtemp(join(tmpdir(), "lavocode-service-"))
+    process.env.LAVOCODE_HOME = home
+    const projectPath = await mkdtemp(join(tmpdir(), "lavocode-shell-"))
+    projects.push(projectPath)
+    await writeFile(join(projectPath, "marker.txt"), "marker-content\n")
+    const config = defaultConfig()
+    config.permissions = { default: "allow" }
+    service = await startService({ projectPath, config, token: "test-token", port: 0 })
+    const headers = { authorization: "Bearer test-token", "content-type": "application/json" }
+
+    const agents = await fetch(`${service.info.url}/agents`, { headers })
+    expect(agents.status).toBe(200)
+    const listing = (await agents.json()) as Array<{ id: string; mode: string }>
+    expect(listing.map((agent) => agent.id)).toEqual(["build", "plan", "general"])
+    expect(listing.find((agent) => agent.id === "general")?.mode).toBe("subagent")
+    expect(listing.find((agent) => agent.id === "build")?.mode).toBe("primary")
+
+    const shell = await fetch(`${service.info.url}/shell`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ path: projectPath, command: "pwd && cat marker.txt" }),
+    })
+    expect(shell.status).toBe(200)
+    const result = (await shell.json()) as { ok: boolean; output: string }
+    expect(result.ok).toBe(true)
+    expect(result.output).toContain(projectPath)
+    expect(result.output).toContain("marker-content")
+
+    const secret = await fetch(`${service.info.url}/shell`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ path: projectPath, command: "echo sk-abcdefgh12345678" }),
+    })
+    const secretResult = (await secret.json()) as { ok: boolean; output: string }
+    expect(secretResult.output).not.toContain("sk-abcdefgh12345678")
+
+    const denied = await fetch(`${service.info.url}/shell`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ path: projectPath, command: "rm -rf /tmp/lavocode-should-not-exist" }),
+    })
+    expect(await denied.json()).toMatchObject({ ok: false })
+  })
+
+  test("rejects a prompt for a running session with 409 and keeps interrupt/clear working", async () => {
+    home = await mkdtemp(join(tmpdir(), "lavocode-service-"))
+    process.env.LAVOCODE_HOME = home
+    const projectPath = await mkdtemp(join(tmpdir(), "lavocode-project-"))
+    projects.push(projectPath)
+    service = await startService({ projectPath, config: defaultConfig(), token: "test-token", port: 0 })
+    const headers = { authorization: "Bearer test-token", "content-type": "application/json" }
+    const created = await fetch(`${service.info.url}/session`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ projectPath }),
+    })
+    const session = (await created.json()) as { id: string }
+    const current = service.store.getSession(session.id)!
+    service.store.updateSession({ ...current, status: "running" })
+
+    const busy = await fetch(`${service.info.url}/session/${session.id}/prompt`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ text: "again" }),
+    })
+    expect(busy.status).toBe(409)
+    expect(((await busy.json()) as { error: string }).error).toContain("already running")
+
+    const interrupt = await fetch(`${service.info.url}/session/${session.id}/interrupt`, { method: "POST", headers })
+    expect(interrupt.status).toBe(200)
+    const cleared = await fetch(`${service.info.url}/session/${session.id}/clear`, { method: "POST", headers })
+    expect(cleared.status).toBe(200)
+    expect(await cleared.json()).toEqual({ ok: true })
+  })
+
+  test("connect refreshes models and setModel persists the default model", async () => {
+    home = await mkdtemp(join(tmpdir(), "lavocode-service-"))
+    process.env.LAVOCODE_HOME = home
+    const projectPath = await mkdtemp(join(tmpdir(), "lavocode-project-"))
+    projects.push(projectPath)
+    const config = defaultConfig()
+    config.providers.openrouter = { enabled: true, apiKey: "secret-key" }
+    service = await startService({ projectPath, config, token: "test-token", port: 0 })
+    const headers = { authorization: "Bearer test-token", "content-type": "application/json" }
+    const eventTypes: string[] = []
+    service.events.subscribe((event) => eventTypes.push(event.type))
+
+    const connected = await fetch(`${service.info.url}/connect`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ provider: "ollama" }),
+    })
+    expect(connected.status).toBe(200)
+    const publicConfig = (await connected.json()) as { providers: Record<string, { apiKey?: string }> }
+    expect(publicConfig.providers.openrouter?.apiKey).toBeUndefined()
+    expect(eventTypes).toContain("models.updated")
+
+    const created = await fetch(`${service.info.url}/session`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ projectPath }),
+    })
+    const session = (await created.json()) as { id: string }
+    const setModel = await fetch(`${service.info.url}/session/${session.id}/model`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ modelId: "openai:gpt-4o-mini" }),
+    })
+    expect(setModel.status).toBe(200)
+    expect(service.config.defaultModel).toBe("openai:gpt-4o-mini")
+    expect(service.config.providers.openrouter?.apiKey).toBe("secret-key")
+
+    const saved = JSON.parse(await Bun.file(join(home!, "config.json")).text()) as {
+      defaultModel: string
+      providers: Record<string, { apiKey?: string }>
+    }
+    expect(saved.defaultModel).toBe("openai:gpt-4o-mini")
+    expect(saved.providers.openrouter?.apiKey).toBe("secret-key")
+
+    const next = await fetch(`${service.info.url}/session`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ projectPath }),
+    })
+    expect(((await next.json()) as { modelId: string }).modelId).toBe("openai:gpt-4o-mini")
   })
 })

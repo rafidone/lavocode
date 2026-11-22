@@ -1,6 +1,6 @@
 import { Database } from "bun:sqlite"
 import { mkdirSync } from "node:fs"
-import { dirname } from "node:path"
+import { dirname, resolve } from "node:path"
 import {
   type Event,
   type Message,
@@ -233,9 +233,41 @@ export class SessionStore {
     return row?.root_path
   }
 
-  listSessions(): Session[] {
-    const rows = this.db.query("SELECT * FROM sessions ORDER BY updated_at DESC").all() as SessionRow[]
-    return rows.map((row) => this.rowToSession(row))
+  listSessions(options: { projectPath?: string; all?: boolean } = {}): Session[] {
+    const projectPath = options.projectPath ? resolve(options.projectPath) : undefined
+    const rows = this.db
+      .query(
+        `SELECT sessions.*, projects.root_path FROM sessions
+         JOIN projects ON projects.id = sessions.project_id
+         WHERE (? IS NULL OR projects.root_path = ?)
+         ORDER BY sessions.updated_at DESC`,
+      )
+      .all(projectPath ?? null, projectPath ?? null) as Array<SessionRow & { root_path: string }>
+    return rows
+      .filter((row) => options.all === true || !row.title.startsWith("Subagent:"))
+      .map((row) => this.rowToSession(row))
+  }
+
+  renameSession(id: string, title: string): Session | undefined {
+    const session = this.getSession(id)
+    if (!session) return undefined
+    const updated: Session = { ...session, title, updatedAt: Date.now() }
+    this.db.query("UPDATE sessions SET title = ?, updated_at = ? WHERE id = ?").run(title, updated.updatedAt, id)
+    this.record({ type: "session.updated", session: updated })
+    return updated
+  }
+
+  deleteSession(id: string): boolean {
+    if (!this.getSession(id)) return false
+    const remove = this.db.transaction(() => {
+      this.db.query("DELETE FROM parts WHERE message_id IN (SELECT id FROM messages WHERE session_id = ?)").run(id)
+      for (const table of ["tool_calls", "messages", "checkpoints", "inbox_items", "permissions", "events"]) {
+        this.db.query(`DELETE FROM ${table} WHERE session_id = ?`).run(id)
+      }
+      this.db.query("DELETE FROM sessions WHERE id = ?").run(id)
+    })
+    remove()
+    return true
   }
 
   updateSession(session: Session): void {

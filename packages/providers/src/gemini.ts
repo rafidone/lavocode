@@ -52,12 +52,14 @@ export async function* gemini(ctx: ProviderContext): AsyncGenerator<StreamChunk>
     return
   }
   let counter = 0
+  let usageEmitted = false
   for await (const line of sseLines(response, ctx.signal)) {
     let payload: {
       candidates?: Array<{
         content?: { parts?: Array<{ text?: string; functionCall?: { name: string; args: Record<string, unknown> } }> }
         finishReason?: string
       }>
+      usageMetadata?: { promptTokenCount?: number; candidatesTokenCount?: number }
     }
     try {
       payload = JSON.parse(line)
@@ -72,6 +74,15 @@ export async function* gemini(ctx: ProviderContext): AsyncGenerator<StreamChunk>
         yield { type: "tool_call.start", id, name: part.functionCall.name }
         if (args !== "{}") yield { type: "tool_call.delta", id, argsDelta: args }
         yield { type: "tool_call.end", id }
+      }
+    }
+    const usage = payload.usageMetadata
+    if (!usageEmitted && usage && ((usage.promptTokenCount ?? 0) > 0 || (usage.candidatesTokenCount ?? 0) > 0)) {
+      usageEmitted = true
+      yield {
+        type: "usage",
+        inputTokens: usage.promptTokenCount ?? 0,
+        outputTokens: usage.candidatesTokenCount ?? 0,
       }
     }
     const reason = payload.candidates?.[0]?.finishReason

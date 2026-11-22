@@ -18,7 +18,7 @@ export type ToolDefinition<Schema extends z.ZodType = z.ZodType> = {
   label: ToolLabel
   description: string
   schema: Schema
-  pattern: (input: z.infer<Schema>) => string
+  pattern: (input: z.infer<Schema>, ctx?: ToolContext) => string
   execute: (input: z.infer<Schema>, ctx: ToolContext) => Promise<string>
 }
 

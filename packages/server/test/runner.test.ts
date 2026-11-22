@@ -137,4 +137,59 @@ describe("SessionRunner", () => {
     })
     expect(store.getSession(session.id)?.status).toBe("error")
   })
+
+  test("publishes provider reasoning deltas and rejects overlapping runs", async () => {
+    const project = await mkdtemp(join(tmpdir(), "lavocode-runner-project-"))
+    const home = await mkdtemp(join(tmpdir(), "lavocode-runner-home-"))
+    dirs.push(project, home)
+
+    let release = () => {}
+    const gate = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    let chatRequests = 0
+    server = Bun.serve({
+      port: 0,
+      async fetch(request) {
+        const pathname = new URL(request.url).pathname
+        if (pathname === "/v1/models") {
+          return Response.json({ data: [{ id: "free-default", context_length: 128000 }] })
+        }
+        if (pathname !== "/v1/chat/completions") return new Response("not found", { status: 404 })
+        chatRequests++
+        const encoder = new TextEncoder()
+        const body = new ReadableStream<Uint8Array>({
+          async start(controller) {
+            controller.enqueue(encoder.encode(sse({ choices: [{ delta: { reasoning_content: "thinking" } }] })))
+            if (chatRequests === 1) await gate
+            controller.enqueue(encoder.encode(sse({ choices: [{ delta: { content: "Done" } }] })))
+            controller.enqueue(encoder.encode(sse({ choices: [{ delta: {}, finish_reason: "stop" }] })))
+            controller.enqueue(encoder.encode("data: [DONE]\n\n"))
+            controller.close()
+          },
+        })
+        return new Response(body, { headers: { "content-type": "text/event-stream" } })
+      },
+    })
+
+    const config = { ...defaultConfig(), gatewayURL: server.url.toString().replace(/\/$/, "") }
+    const bus = new EventBus()
+    const store = new SessionStore(join(home, "test.db"), (event) => bus.publish(event))
+    stores.push(store)
+    const session = store.createSession(project)
+    const events: Event[] = []
+    const unsubscribe = bus.subscribe((event) => events.push(event))
+    const permissions = new PermissionBroker(config, store, bus)
+    const runner = new SessionRunner(config, store, bus, permissions)
+
+    const first = runner.run(session.id, { text: "hi" })
+    await expect(runner.run(session.id, { text: "again" })).rejects.toThrow(/already running/)
+    release()
+    await first
+    unsubscribe()
+
+    expect(events).toContainEqual({ type: "reasoning.delta", sessionId: session.id, text: "thinking" })
+    expect(events).toContainEqual({ type: "model.stream.delta", sessionId: session.id, text: "Done" })
+    expect(store.getSession(session.id)?.status).toBe("idle")
+  })
 })

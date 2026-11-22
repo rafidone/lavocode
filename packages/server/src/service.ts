@@ -2,9 +2,19 @@ import { chmod, stat } from "node:fs/promises"
 import { resolve } from "node:path"
 import { ZodError } from "zod"
 import { type Config, type Mode, newId, VERSION, type ProviderId, type PromptInput } from "@lavocode/schema"
-import { EventBus, loadConfig, paths, PermissionBroker, saveConfig, SessionStore } from "@lavocode/core"
+import {
+  EventBus,
+  evaluatePermission,
+  loadConfig,
+  paths,
+  permissionReason,
+  PermissionBroker,
+  saveConfig,
+  SessionStore,
+} from "@lavocode/core"
 import { listModels } from "@lavocode/providers"
 import {
+  AgentInfo,
   AnswerInput,
   ConnectInput,
   ContextInput,
@@ -13,9 +23,14 @@ import {
   ModeInput,
   ModelInput,
   PermissionInput,
+  RenameInput,
   routes,
   SessionDetail,
+  SessionListInput,
+  ShellInput,
 } from "@lavocode/protocol/routes"
+import { bashTool, executeTool } from "@lavocode/tools"
+import { AGENTS } from "./agents.js"
 import { projectContext, searchFiles } from "./project.js"
 import { SessionRunner, type RunInput } from "./runner.js"
 
@@ -110,6 +125,21 @@ async function ensureDirectory(path: string): Promise<void> {
 }
 
 type SessionSnapshot = NonNullable<ReturnType<SessionStore["detail"]>>
+
+const AGENT_DETAILS: Record<string, { description: string; mode: AgentInfo["mode"] }> = {
+  build: { description: "Implements changes with file edits and shell commands.", mode: "primary" },
+  plan: { description: "Explores the codebase and produces a read-only plan.", mode: "primary" },
+  general: { description: "Research subagent for focused multistep investigations.", mode: "subagent" },
+}
+
+function builtInAgents(): AgentInfo[] {
+  return ["build", "plan", "general"].flatMap((id) => {
+    const agent = AGENTS[id]
+    const details = AGENT_DETAILS[id]
+    if (!agent || !details) return []
+    return [{ id: agent.id, name: agent.name, description: details.description, mode: details.mode }]
+  })
+}
 
 function exportMarkdown(detail: SessionSnapshot): string {
   const lines: string[] = [
@@ -272,12 +302,18 @@ export async function startService(options: ServiceOptions = {}): Promise<Lavoco
     if (matchPath(pathname, routes.sessionCreate.path) && method === routes.sessionCreate.method) {
       const input = CreateSessionInput.parse(await readJson(request))
       await ensureDirectory(resolve(input.projectPath))
-      const session = store.createSession(resolve(input.projectPath))
+      const session = store.createSession(resolve(input.projectPath), { modelId: config.defaultModel })
       return json(session, 201)
     }
 
     if (matchPath(pathname, routes.sessionList.path) && method === routes.sessionList.method) {
-      return json(store.listSessions())
+      const input = SessionListInput.parse(Object.fromEntries(url.searchParams))
+      return json(
+        store.listSessions({
+          projectPath: input.projectPath ? resolve(input.projectPath) : undefined,
+          all: input.all,
+        }),
+      )
     }
 
     const getParams = matchPath(pathname, routes.sessionGet.path)
@@ -286,10 +322,28 @@ export async function startService(options: ServiceOptions = {}): Promise<Lavoco
       return detail ? json(SessionDetail.parse(detail)) : errorResponse("Session not found", 404)
     }
 
+    const renameParams = matchPath(pathname, routes.sessionRename.path)
+    if (renameParams && method === routes.sessionRename.method) {
+      const input = RenameInput.parse(await readJson(request))
+      const session = store.renameSession(renameParams.id!, input.title)
+      return session ? json(session) : errorResponse("Session not found", 404)
+    }
+
+    const deleteParams = matchPath(pathname, routes.sessionDelete.path)
+    if (deleteParams && method === routes.sessionDelete.method) {
+      return json({ ok: store.deleteSession(deleteParams.id!) })
+    }
+
     const promptParams = matchPath(pathname, routes.sessionPrompt.path)
     if (promptParams && method === routes.sessionPrompt.method) {
       const session = store.getSession(promptParams.id!)
       if (!session) return errorResponse("Session not found", 404)
+      if (session.status === "running") {
+        return errorResponse(
+          `Session ${session.id} is already running. Interrupt it or wait for it to finish before sending another prompt.`,
+          409,
+        )
+      }
       const raw = await readJson(request)
       const input = routes.sessionPrompt.body!.parse(raw)
       const prompt: PromptInput = {
@@ -320,7 +374,10 @@ export async function startService(options: ServiceOptions = {}): Promise<Lavoco
     if (modelParams && method === routes.sessionModel.method) {
       const input = ModelInput.parse(await readJson(request))
       const session = store.setSessionModel(modelParams.id!, input.modelId)
-      return session ? json(session) : errorResponse("Session not found", 404)
+      if (!session) return errorResponse("Session not found", 404)
+      config.defaultModel = input.modelId
+      await saveConfig(config)
+      return json(session)
     }
 
     const clearParams = matchPath(pathname, routes.sessionClear.path)
@@ -351,6 +408,43 @@ export async function startService(options: ServiceOptions = {}): Promise<Lavoco
       return json(await listModels(config))
     }
 
+    if (matchPath(pathname, routes.agents.path) && method === routes.agents.method) {
+      return json(builtInAgents())
+    }
+
+    const shellParams = matchPath(pathname, routes.shell.path)
+    if (shellParams && method === routes.shell.method) {
+      const input = ShellInput.parse(await readJson(request))
+      const cwd = resolve(input.path)
+      try {
+        await ensureDirectory(cwd)
+      } catch (error) {
+        return errorResponse(error instanceof Error ? error.message : String(error), 400)
+      }
+      const sessionId = input.sessionId ?? newId("shl")
+      const mode = input.sessionId ? (store.getSession(input.sessionId)?.mode ?? "build") : "build"
+      const pattern = `bash(${input.command.trim()})`
+      const decision = evaluatePermission(config, store, { sessionId, tool: "bash", pattern }, mode)
+      if (decision === "ask" && !input.sessionId) {
+        return json({
+          ok: false,
+          output: `${permissionReason(decision, pattern)}. Pass a sessionId for interactive approval or allow bash in permissions.`,
+        })
+      }
+      const execution = await executeTool(
+        bashTool,
+        { command: input.command },
+        {
+          config,
+          store,
+          permissions,
+          root: cwd,
+          sessionId,
+        },
+      )
+      return json({ ok: execution.ok, output: execution.result })
+    }
+
     if (matchPath(pathname, routes.connect.path) && method === routes.connect.method) {
       const input = ConnectInput.parse(await readJson(request))
       if (input.provider === "lavocode" && input.baseURL) config.gatewayURL = input.baseURL
@@ -361,6 +455,7 @@ export async function startService(options: ServiceOptions = {}): Promise<Lavoco
       provider.enabled = true
       config.providers[providerKey] = provider
       await saveConfig(config)
+      events.publish({ type: "models.updated", models: await listModels(config) })
       return json(publicConfig(config))
     }
 

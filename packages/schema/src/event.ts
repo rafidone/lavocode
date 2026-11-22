@@ -14,6 +14,7 @@ export const Event = z.discriminatedUnion("type", [
   z.object({ type: z.literal("model.changed"), sessionId: z.string(), modelId: z.string() }),
   z.object({ type: z.literal("model.stream.started"), sessionId: z.string(), modelId: z.string(), at: z.number() }),
   z.object({ type: z.literal("model.stream.delta"), sessionId: z.string(), text: z.string() }),
+  z.object({ type: z.literal("reasoning.delta"), sessionId: z.string(), text: z.string() }),
   z.object({ type: z.literal("model.stream.finished"), sessionId: z.string(), reason: z.string() }),
   z.object({
     type: z.literal("usage.updated"),

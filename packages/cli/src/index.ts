@@ -29,6 +29,8 @@ Usage:
   lavocode connect <provider> <key> Connect a provider
   lavocode doctor                  Show environment diagnostics
   lavocode update                  Update Lavocode
+  lavocode --session <id>          Open a session in the terminal UI
+  lavocode --continue              Continue the most recent session
   lavocode --version               Print version
   lavocode --help                  Print help
 
@@ -127,19 +129,57 @@ function tuiLauncher(): { command: string; args: string[] } {
   return { command: join(lavocodeHome(), "bin", name), args: [] }
 }
 
-async function launchTuiProcess(connection: Connection, projectPath: string) {
+type LaunchFlags = { sessionId?: string; continueSession: boolean; rest: string[] }
+
+function parseLaunchFlags(values: string[]): LaunchFlags {
+  let sessionId: string | undefined
+  let continueSession = false
+  const rest: string[] = []
+  for (let index = 0; index < values.length; index++) {
+    const item = values[index]!
+    if (item === "--session") {
+      const value = values[++index]
+      if (!value) throw new Error("--session requires a session id")
+      sessionId = value
+      continue
+    }
+    if (item.startsWith("--session=")) {
+      const value = item.slice("--session=".length)
+      if (!value) throw new Error("--session requires a session id")
+      sessionId = value
+      continue
+    }
+    if (item === "--continue") {
+      continueSession = true
+      continue
+    }
+    rest.push(item)
+  }
+  return { sessionId, continueSession, rest }
+}
+
+async function recentSessionId(client: LavocodeClient, projectPath: string): Promise<string | undefined> {
+  const local = await client.listSessions({ projectPath })
+  if (local[0]) return local[0].id
+  return (await client.listSessions())[0]?.id
+}
+
+async function launchTuiProcess(connection: Connection, projectPath: string, sessionId?: string) {
   const launcher = tuiLauncher()
   try {
+    const env: Record<string, string | undefined> = {
+      ...process.env,
+      LAVOCODE_URL: connection.url,
+      LAVOCODE_TOKEN: connection.token,
+      LAVOCODE_PROJECT: projectPath,
+    }
+    if (sessionId) env.LAVOCODE_SESSION = sessionId
+    else delete env.LAVOCODE_SESSION
     const child = Bun.spawn([launcher.command, ...launcher.args], {
       stdin: "inherit",
       stdout: "inherit",
       stderr: "inherit",
-      env: {
-        ...process.env,
-        LAVOCODE_URL: connection.url,
-        LAVOCODE_TOKEN: connection.token,
-        LAVOCODE_PROJECT: projectPath,
-      },
+      env,
     })
     const code = await child.exited
     if (code !== 0) process.exitCode = code
@@ -303,7 +343,15 @@ async function commandUpdate() {
 async function main() {
   if (args.includes("--version")) return printVersion()
   if (args.includes("--help") || args.includes("-h")) return printHelp()
-  const [command, ...rest] = args
+  let launch: LaunchFlags
+  try {
+    launch = parseLaunchFlags(args)
+  } catch (error) {
+    console.error(error instanceof Error ? error.message : String(error))
+    process.exitCode = 1
+    return
+  }
+  const [command, ...rest] = launch.rest
 
   if (command === "serve") return commandServe(rest)
   if (command === "models") return commandModels()
@@ -314,7 +362,16 @@ async function main() {
 
   const projectPath = resolve(command && !command.startsWith("-") ? command : process.cwd())
   await withConnection(projectPath, async (connection) => {
-    await launchTuiProcess(connection, projectPath)
+    let sessionId = launch.sessionId
+    if (!sessionId && launch.continueSession) {
+      sessionId = await recentSessionId(connection.client, projectPath)
+      if (!sessionId) {
+        console.error("No session found to continue")
+        process.exitCode = 1
+        return
+      }
+    }
+    await launchTuiProcess(connection, projectPath, sessionId)
   })
 }
 

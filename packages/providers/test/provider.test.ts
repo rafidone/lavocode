@@ -157,4 +157,101 @@ describe("provider registry", () => {
       server.stop(true)
     }
   })
+
+  test("emits Ollama tool_calls finish reason only when tools were called", async () => {
+    const collect = async (body: string): Promise<StreamChunk[]> => {
+      const server = Bun.serve({
+        port: 0,
+        fetch() {
+          return new Response(body)
+        },
+      })
+      try {
+        const chunks: StreamChunk[] = []
+        for await (const chunk of ollama({
+          provider: "ollama",
+          model: "test",
+          input: { modelId: "ollama:test", system: "", messages: [], tools: [] },
+          config: defaultConfig(),
+          baseURL: server.url.toString().replace(/\/$/, ""),
+        })) {
+          chunks.push(chunk)
+        }
+        return chunks
+      } finally {
+        server.stop(true)
+      }
+    }
+
+    const toolCall = JSON.stringify({
+      message: { tool_calls: [{ function: { name: "read", arguments: { path: "a.ts" } } }] },
+      done: false,
+    })
+    const done = JSON.stringify({ message: { content: "" }, done: true })
+    const toolChunks = await collect(`${toolCall}\n${done}\n`)
+    expect(toolChunks.some((chunk) => chunk.type === "tool_call.start")).toBe(true)
+    expect(toolChunks).toContainEqual({ type: "finish", reason: "tool_calls" })
+
+    const textChunks = await collect(`${JSON.stringify({ message: { content: "ok" }, done: true })}\n`)
+    expect(textChunks).toContainEqual({ type: "finish", reason: "stop" })
+  })
+
+  test("emits Anthropic token usage chunks", async () => {
+    const server = Bun.serve({
+      port: 0,
+      fetch() {
+        const body =
+          `data: {"type":"message_start","message":{"usage":{"input_tokens":12,"output_tokens":1}}}\n\n` +
+          `data: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"hi"}}\n\n` +
+          `data: {"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":7}}\n\n`
+        return new Response(body, { headers: { "content-type": "text/event-stream" } })
+      },
+    })
+    try {
+      const chunks: StreamChunk[] = []
+      for await (const chunk of anthropic({
+        provider: "anthropic",
+        model: "claude-test",
+        input: { modelId: "anthropic:claude-test", system: "", messages: [], tools: [] },
+        config: defaultConfig(),
+        baseURL: server.url.toString().replace(/\/$/, ""),
+      })) {
+        chunks.push(chunk)
+      }
+      expect(chunks).toContainEqual({ type: "usage", inputTokens: 12, outputTokens: 7 })
+      expect(chunks.filter((chunk) => chunk.type === "usage")).toHaveLength(1)
+      expect(chunks).toContainEqual({ type: "finish", reason: "stop" })
+    } finally {
+      server.stop(true)
+    }
+  })
+
+  test("emits Gemini token usage chunks", async () => {
+    const server = Bun.serve({
+      port: 0,
+      fetch() {
+        const body =
+          `data: {"candidates":[{"content":{"parts":[{"text":"ok"}]}}]}\n\n` +
+          `data: {"candidates":[{"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":9,"candidatesTokenCount":4}}\n\n`
+        return new Response(body, { headers: { "content-type": "text/event-stream" } })
+      },
+    })
+    try {
+      const chunks: StreamChunk[] = []
+      for await (const chunk of gemini({
+        provider: "gemini",
+        model: "test",
+        input: { modelId: "gemini:test", system: "", messages: [], tools: [] },
+        config: defaultConfig(),
+        baseURL: server.url.toString().replace(/\/$/, ""),
+      })) {
+        chunks.push(chunk)
+      }
+      expect(chunks).toContainEqual({ type: "usage", inputTokens: 9, outputTokens: 4 })
+      expect(chunks.filter((chunk) => chunk.type === "usage")).toHaveLength(1)
+      expect(chunks).toContainEqual({ type: "finish", reason: "stop" })
+    } finally {
+      server.stop(true)
+    }
+  })
 })

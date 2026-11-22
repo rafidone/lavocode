@@ -115,4 +115,49 @@ describe("SessionStore", () => {
       expect.arrayContaining(["tool.call.started", "tool.call.finished"]),
     )
   })
+
+  test("lists sessions by stored project root and hides subagents by default", async () => {
+    const { store } = await setup()
+    const first = store.createSession("/tmp/project-one")
+    const other = store.createSession("/tmp/project-two")
+    const child = store.createSession("/tmp/project-one", { title: "Subagent: research" })
+
+    expect(store.listSessions().map((session) => session.id)).toEqual(expect.arrayContaining([first.id, other.id]))
+    expect(store.listSessions().map((session) => session.id)).not.toContain(child.id)
+    expect(store.listSessions({ projectPath: "/tmp/project-one" }).map((session) => session.id)).toEqual([first.id])
+    expect(
+      store
+        .listSessions({ projectPath: "/tmp/project-one", all: true })
+        .map((session) => session.id)
+        .sort(),
+    ).toEqual([first.id, child.id].sort())
+    expect(store.listSessions({ all: true })).toHaveLength(3)
+  })
+
+  test("renames and deletes sessions with their dependent rows", async () => {
+    const { store, bus } = await setup()
+    const session = store.createSession("/tmp/project")
+    const published: string[] = []
+    bus.subscribe((event) => published.push(event.type))
+
+    expect(store.renameSession(session.id, "Renamed")?.title).toBe("Renamed")
+    expect(store.getSession(session.id)?.title).toBe("Renamed")
+    expect(published).toContain("session.updated")
+
+    store.addMessage({ id: "msg_1", sessionId: session.id, role: "user", parentId: null, createdAt: 1 })
+    store.addPart({
+      id: "part_1",
+      messageId: "msg_1",
+      type: "text",
+      text: "hello",
+      toolCallId: null,
+      metadata: {},
+      createdAt: 2,
+    })
+    expect(store.deleteSession(session.id)).toBe(true)
+    expect(store.getSession(session.id)).toBeUndefined()
+    expect(store.detail(session.id)).toBeUndefined()
+    expect(store.pending(session.id)).toEqual([])
+    expect(store.deleteSession(session.id)).toBe(false)
+  })
 })

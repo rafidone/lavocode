@@ -53,18 +53,25 @@ export async function* anthropic(ctx: ProviderContext): AsyncGenerator<StreamChu
   }
   const toolIds = new Map<number, string>()
   let lastToolId: string | undefined
+  let inputTokens = 0
+  let outputTokens = 0
+  let usageEmitted = false
   for await (const line of sseLines(response, ctx.signal)) {
     let payload: {
       type: string
       index?: number
       content_block?: { type: string; id?: string; name?: string }
       delta?: { type: string; text?: string; partial_json?: string; stop_reason?: string }
+      message?: { usage?: { input_tokens?: number } }
+      usage?: { output_tokens?: number }
     }
     try {
       payload = JSON.parse(line)
     } catch {
       continue
     }
+    if (payload.message?.usage?.input_tokens !== undefined) inputTokens = payload.message.usage.input_tokens
+    if (payload.usage?.output_tokens !== undefined) outputTokens = payload.usage.output_tokens
     if (payload.type === "content_block_start" && payload.content_block?.type === "tool_use") {
       const id = payload.content_block.id ?? "tool"
       const index = payload.index ?? toolIds.size
@@ -88,6 +95,10 @@ export async function* anthropic(ctx: ProviderContext): AsyncGenerator<StreamChu
       }
     }
     if (payload.type === "message_delta" && payload.delta?.stop_reason) {
+      if (!usageEmitted && (inputTokens > 0 || outputTokens > 0)) {
+        usageEmitted = true
+        yield { type: "usage", inputTokens, outputTokens }
+      }
       const reason = payload.delta.stop_reason
       yield {
         type: "finish",
@@ -95,4 +106,5 @@ export async function* anthropic(ctx: ProviderContext): AsyncGenerator<StreamChu
       }
     }
   }
+  if (!usageEmitted && (inputTokens > 0 || outputTokens > 0)) yield { type: "usage", inputTokens, outputTokens }
 }

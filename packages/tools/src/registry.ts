@@ -1,5 +1,6 @@
 import type { ToolCall, ToolId } from "@lavocode/schema"
 import { newId } from "@lavocode/schema"
+import { z } from "zod"
 import { bashTool } from "./bash.js"
 import { applyPatchTool, editTool, readTool, writeTool } from "./files.js"
 import { globTool, grepTool } from "./search.js"
@@ -14,28 +15,36 @@ export function toolDefinitions(mode: "build" | "plan", modelSupportsTools = tru
   return ALL
 }
 
-export function openAIToolDefinitions(mode: "build" | "plan", modelSupportsTools = true) {
-  return toolDefinitions(mode, modelSupportsTools).map((tool) => ({
-    name: tool.id,
-    description: tool.description,
-    parameters: {
-      type: "object",
-      properties: Object.fromEntries(
-        Object.entries((tool.schema as unknown as { shape: Record<string, { description?: string }> }).shape).map(
-          ([key, value]) => [key, { type: inferType(value), description: value.description ?? key }],
-        ),
-      ),
-      required: [],
-    },
-  }))
-}
+const ParameterSchema = z.object({
+  // Zod emits "integer" for z.number().int(); advertise it as the JSON number primitive.
+  type: z.enum(["string", "number", "integer", "boolean", "array", "object"]),
+  description: z.string().optional(),
+})
 
-function inferType(schema: unknown): string {
-  const name = (schema as { constructor?: { name?: string } }).constructor?.name ?? ""
-  if (name.includes("Number")) return "number"
-  if (name.includes("Boolean")) return "boolean"
-  if (name.includes("Array")) return "array"
-  return "string"
+export function openAIToolDefinitions(mode: "build" | "plan", modelSupportsTools = true) {
+  return toolDefinitions(mode, modelSupportsTools).map((tool) => {
+    // Zod owns field types and optionality; io:"input" treats defaulted fields as optional.
+    const schema = z.toJSONSchema(tool.schema, { io: "input" })
+    const properties: Record<string, { type: string; description: string }> = {}
+    for (const [key, value] of Object.entries(schema.properties ?? {})) {
+      const parameter = ParameterSchema.safeParse(value)
+      if (parameter.success) {
+        properties[key] = {
+          type: parameter.data.type === "integer" ? "number" : parameter.data.type,
+          description: parameter.data.description ?? key,
+        }
+      }
+    }
+    return {
+      name: tool.id,
+      description: tool.description,
+      parameters: {
+        type: "object",
+        properties,
+        required: schema.required ?? [],
+      },
+    }
+  })
 }
 
 export async function executeTool(
@@ -58,7 +67,7 @@ export async function executeTool(
   let pattern: string
   try {
     input = tool.schema.parse(rawArgs)
-    pattern = tool.pattern(input)
+    pattern = tool.pattern(input, ctx)
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error)
     ctx.store.addToolCall(call)

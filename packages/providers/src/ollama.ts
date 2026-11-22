@@ -49,6 +49,7 @@ export async function* ollama(ctx: ProviderContext): AsyncGenerator<StreamChunk>
   ctx.signal?.addEventListener("abort", onAbort, { once: true })
   const decoder = new TextDecoder()
   let buffer = ""
+  let sawToolCall = false
   try {
     while (true) {
       const { done, value } = await reader.read()
@@ -73,6 +74,7 @@ export async function* ollama(ctx: ProviderContext): AsyncGenerator<StreamChunk>
           continue
         }
         if (payload.message?.content) yield { type: "text.delta", text: payload.message.content }
+        if ((payload.message?.tool_calls?.length ?? 0) > 0) sawToolCall = true
         for (const call of payload.message?.tool_calls ?? []) {
           const name = call.function?.name ?? "tool"
           const id = `ollama_${name}_${Date.now()}`
@@ -87,7 +89,7 @@ export async function* ollama(ctx: ProviderContext): AsyncGenerator<StreamChunk>
           if (inputTokens > 0 || outputTokens > 0) {
             yield { type: "usage", inputTokens, outputTokens }
           }
-          yield { type: "finish", reason: "stop" }
+          yield { type: "finish", reason: sawToolCall ? "tool_calls" : "stop" }
         }
       }
     }

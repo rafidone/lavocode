@@ -89,6 +89,32 @@ async function context(): Promise<{ text: string }> {
   return { text: "AGENTS.md context" }
 }
 
+async function createSession(): Promise<Session> {
+  return session
+}
+
+async function renameSession(): Promise<Session> {
+  return session
+}
+
+async function deleteSession(): Promise<{ ok: boolean }> {
+  return { ok: true }
+}
+
+async function agents(): Promise<
+  Array<{ id: string; name: string; description: string; mode: "primary" | "subagent" }>
+> {
+  return [
+    { id: "build", name: "build", description: "Default coding agent", mode: "primary" },
+    { id: "plan", name: "plan", description: "Planning agent", mode: "primary" },
+    { id: "general", name: "general", description: "Research subagent", mode: "subagent" },
+  ]
+}
+
+async function shell(): Promise<{ ok: boolean; output: string }> {
+  return { ok: true, output: "ok" }
+}
+
 const client: TuiClient = {
   events,
   answerPermission,
@@ -104,6 +130,13 @@ const client: TuiClient = {
   files,
   getSession,
   listSessions,
+  createSession,
+  renameSession,
+  deleteSession,
+  agents,
+  shell,
+  getConfig: async () => defaultConfig(),
+  putConfig: async (config) => config,
   context,
 }
 
@@ -123,7 +156,7 @@ async function renderState(initial: AppInitialState, width = 100): Promise<strin
 describe("App render smoke", () => {
   test("renders welcome, running, tool, permission, mention, and error states without orphan text", async () => {
     const states: Array<{ name: string; initial: AppInitialState; expected: string[] }> = [
-      { name: "welcome", initial: {}, expected: ["LAVOCODE", "Ready", "Ask Lavocode"] },
+      { name: "welcome", initial: {}, expected: ["lavocode 0.0.0-dev", "Ask anything…", "ctrl+p commands"] },
       {
         name: "running",
         initial: {
@@ -141,7 +174,7 @@ describe("App render smoke", () => {
             },
           ],
         },
-        expected: ["Working", "thinking", "esc to interrupt"],
+        expected: ["Working", "thinking", "esc interrupt"],
       },
       {
         name: "tool-call",
@@ -176,7 +209,7 @@ describe("App render smoke", () => {
           overlay: { kind: "commands" },
           options: [{ label: "/models", value: "/models", hint: "choose a model" }],
         },
-        expected: ["Commands", "/models", "Filter commands"],
+        expected: ["Commands", "/models", "Search"],
       },
     ]
 
@@ -189,9 +222,15 @@ describe("App render smoke", () => {
   }, 30_000)
 
   test("renders the session panel on wide terminals", async () => {
-    const frame = await renderState({ status: "Ready" }, 120)
+    const frame = await renderState(
+      {
+        status: "Ready",
+        blocks: [{ id: "user-1", kind: "user", title: "You", text: "hello" }],
+      },
+      120,
+    )
     expect(frame).toContain("Session")
-    expect(frame).toContain("session-smoke")
+    expect(frame).toContain("Smoke test")
     expect(frame).toContain("Context")
   })
 })

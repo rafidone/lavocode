@@ -1,20 +1,34 @@
 import { z } from "zod"
 import { routes, type RouteDefinition } from "./routes.js"
 
-function simpleSchema(schema: z.ZodType): Record<string, unknown> {
+function unwrap(schema: z.ZodType): z.ZodType {
+  if (schema instanceof z.ZodOptional || schema instanceof z.ZodDefault || schema instanceof z.ZodNullable) {
+    return unwrap(schema.unwrap() as z.ZodType)
+  }
+  return schema
+}
+
+function isOptional(schema: z.ZodType): boolean {
+  return schema instanceof z.ZodOptional || schema instanceof z.ZodDefault
+}
+
+function simpleSchema(input: z.ZodType): Record<string, unknown> {
+  const schema = unwrap(input)
   if (schema instanceof z.ZodString) return { type: "string" }
   if (schema instanceof z.ZodNumber) return { type: "number" }
   if (schema instanceof z.ZodBoolean) return { type: "boolean" }
+  if (schema.constructor?.name === "ZodStringbool") return { type: "boolean" }
   if (schema instanceof z.ZodLiteral) return { type: typeof schema.value, enum: [schema.value] }
   if (schema instanceof z.ZodEnum) return { type: "string", enum: schema.options }
   if (schema instanceof z.ZodArray) return { type: "array", items: simpleSchema(schema.element as z.ZodType) }
+  if (schema instanceof z.ZodUnion) return { anyOf: schema.options.map((option) => simpleSchema(option as z.ZodType)) }
   if (schema instanceof z.ZodObject) {
     const properties: Record<string, unknown> = {}
     const required: string[] = []
     for (const [key, value] of Object.entries(schema.shape)) {
       const child = value as z.ZodType
       properties[key] = simpleSchema(child)
-      if (!(child instanceof z.ZodOptional)) required.push(key)
+      if (!isOptional(child)) required.push(key)
     }
     return { type: "object", properties, required }
   }
@@ -45,11 +59,12 @@ export function openapi(version: string) {
       }
     }
     if (route.query) {
-      operation.parameters = Object.keys((route.query as z.ZodObject<z.ZodRawShape>).shape).map((key) => ({
+      const shape = (route.query as z.ZodObject<z.ZodRawShape>).shape
+      operation.parameters = Object.entries(shape).map(([key, value]) => ({
         name: key,
         in: "query",
-        required: true,
-        schema: { type: "string" },
+        required: !isOptional(value as z.ZodType),
+        schema: simpleSchema(value as z.ZodType),
       }))
     }
     paths[path] ??= {}
