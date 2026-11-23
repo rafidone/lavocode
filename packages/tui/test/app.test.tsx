@@ -200,7 +200,7 @@ describe("App render smoke", () => {
             },
           ],
         },
-        expected: ["Smoke test", "+ New session", "Working", "thinking", "esc interrupt"],
+        expected: ["Smoke test", "+ New session", "Working", "thinking", "esc", "( interrupt)"],
       },
       {
         name: "tool-call",

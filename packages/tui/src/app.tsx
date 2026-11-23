@@ -2130,11 +2130,7 @@ export function App(props: AppProps) {
     return "Search"
   }
 
-  const footerText = () => {
-    const parts = [status()]
-    if (busy()) parts.push("esc interrupt")
-    return parts.join(" · ")
-  }
+  const footerText = () => status()
 
   const SessionStrip = () => (
     <box height={1} flexDirection="row" gap={1} alignItems="center" paddingLeft={2} paddingRight={1}>
@@ -2148,15 +2144,20 @@ export function App(props: AppProps) {
               gap={1}
               paddingLeft={1}
               paddingRight={1}
-              backgroundColor={active() ? theme.focusBackground : theme.surfaceRaised}
+              backgroundColor={active() ? theme.focusBackground : theme.surface}
               onMouseDown={(event: MouseEvent) => {
                 if (event.button !== 0) return
                 event.stopPropagation()
                 void switchToSession(item.id)
               }}
             >
-              <text fg={active() ? theme.assistantRail : theme.textFaint}>{active() ? "•" : "○"}</text>
-              <text fg={active() ? theme.focusText : theme.textMuted}>{truncate(item.title, 18)}</text>
+              <text fg={active() ? theme.accent : theme.textFaint}>{active() ? "●" : "○"}</text>
+              <text
+                fg={active() ? theme.focusText : theme.textMuted}
+                attributes={active() ? TextAttributes.BOLD : undefined}
+              >
+                {truncate(item.title, 18)}
+              </text>
               <box
                 height={1}
                 onMouseDown={(event: MouseEvent) => {
@@ -2165,7 +2166,7 @@ export function App(props: AppProps) {
                   void closeSessionTab(item.id)
                 }}
               >
-                <text fg={theme.error}>×</text>
+                <text fg={active() ? theme.textMuted : theme.textFaint}>×</text>
               </box>
             </box>
           )
@@ -2176,14 +2177,21 @@ export function App(props: AppProps) {
         height={1}
         flexDirection="row"
         gap={1}
+        paddingLeft={2}
+        paddingRight={2}
+        backgroundColor={theme.surfaceRaised}
         onMouseDown={(event: MouseEvent) => {
           if (event.button !== 0) return
           event.stopPropagation()
           void newSession()
         }}
       >
-        <text fg={theme.accent}>+</text>
-        <text fg={theme.textMuted}>New session</text>
+        <text fg={theme.accent} attributes={TextAttributes.BOLD}>
+          +
+        </text>
+        <text fg={theme.text} attributes={TextAttributes.BOLD}>
+          New session
+        </text>
       </box>
     </box>
   )
@@ -2443,7 +2451,8 @@ export function App(props: AppProps) {
                       <box flexDirection="row" gap={1}>
                         <text fg={theme.accent}>•</text>
                         <text fg={theme.textMuted}>Working</text>
-                        <text fg={theme.textFaint}>esc interrupt</text>
+                        <text fg={theme.textMuted}>esc</text>
+                        <text fg={theme.textFaint}>( interrupt)</text>
                       </box>
                     )}
                   </For>
@@ -2502,6 +2511,15 @@ export function App(props: AppProps) {
                 {() => <text fg={theme.workingDot}>{workingDots(tick())}</text>}
               </For>
               <text fg={status() === "Ready" ? theme.textMuted : theme.accent}>{footerText()}</text>
+              <For each={one(busy() ? true : undefined)}>
+                {() => (
+                  <box flexDirection="row" gap={0}>
+                    <text fg={theme.textFaint}> · </text>
+                    <text fg={theme.textMuted}>esc</text>
+                    <text fg={theme.textFaint}> ( interrupt)</text>
+                  </box>
+                )}
+              </For>
             </box>
           </box>
         )}
