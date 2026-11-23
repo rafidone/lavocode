@@ -252,7 +252,7 @@ describe("App render smoke", () => {
     expect(frame).not.toContain("+ New session")
     expect(frame).not.toContain("Smoke test")
     expect(frame).toContain("Build with agents, stay in flow")
-    expect(frame).toContain("▄▀▀▄")
+    expect(frame).toContain("█      ███")
     expect(frame).toContain("shift+tab agents")
   })
 

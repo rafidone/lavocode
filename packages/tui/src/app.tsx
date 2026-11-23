@@ -423,12 +423,12 @@ function throughput(block: Block): string | undefined {
   return `${(block.outputTokens / seconds).toFixed(1)} tok/s`
 }
 
-// A clean, custom monochrome wordmark inspired by OpenCode's modern terminal
-// logo style, with uniform glyphs and consistent spacing for Lavocode branding.
+// A clean, custom monochrome wordmark in Lavocode's solid block style,
+// refined for crisp alignment, even strokes, and balanced spacing.
 const WORDMARK = [
-  "█     ▄▀▀▄  █   █ ▄▀▀▄  ▄▀▀▀  ▄▀▀▄  █▀▀▄  █▀▀▀ ",
-  "█     █▀▀█   ▀▄▀  █  █  █     █  █  █  █  █▀▀  ",
-  "▀▀▀▀▀ ▀  ▀    ▀    ▀▀    ▀▀▀   ▀▀   ▀▀▀   ▀▀▀▀ ",
+  "█      ███  █   █ █████ █████ █████ ████  █████",
+  "█     █████ █   █ █   █ █     █   █ █   █ ████ ",
+  "█████ █   █  ███  █████ █████ █████ ████  █████",
 ]
 
 function formatSessionDate(session: Session): string {
@@ -2261,17 +2261,17 @@ export function App(props: AppProps) {
     }
     if (block.kind === "user") {
       return (
-        <box flexDirection="column" gap={0} paddingBottom={1}>
+        <box flexDirection="column" gap={0} paddingBottom={0}>
           <box flexDirection="row">
             <box width={1} flexShrink={0} backgroundColor={theme.userRail} />
             <box
               flexDirection="column"
               flexGrow={1}
               backgroundColor={theme.surfaceRaised}
-              paddingLeft={3}
-              paddingRight={3}
-              paddingTop={1}
-              paddingBottom={1}
+              paddingLeft={2}
+              paddingRight={2}
+              paddingTop={0}
+              paddingBottom={0}
               gap={0}
             >
               <text fg={theme.textFaint}>You</text>
