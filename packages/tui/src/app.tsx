@@ -26,7 +26,7 @@ import {
   type ToolCall,
 } from "@lavocode/schema"
 import { LavocodeClient } from "@lavocode/client"
-import { formatElapsed, nucleusFrame, theme } from "@lavocode/theme"
+import { formatElapsed, theme, workingDots } from "@lavocode/theme"
 
 export type BlockStatus = "running" | "streaming" | "done" | "error"
 export type AgentPhase = "thinking" | "thought" | "explore" | "action"
@@ -525,7 +525,7 @@ const COMMANDS: Option[] = [
 
 const HELP_TEXT = `Commands
   /help /models /connect /agents /new /resume
-  /rename /delete /clear /export /context
+  /rename [title] /delete /clear /export /context
   /permissions /config /shell <cmd> /mode
 
 Keybindings
@@ -1036,16 +1036,34 @@ export function App(props: AppProps) {
 
   const renameCurrentSession = async (title: string) => {
     closeOverlay()
-    if (!title.trim()) return
+    const next = title.trim()
+    if (!next) {
+      setStatus("Rename cancelled · title cannot be empty")
+      systemBlock("Rename cancelled: enter a non-empty session title.", "error")
+      return
+    }
     try {
-      const updated = await props.client.renameSession(sessionId(), { title: title.trim() })
+      const updated = await props.client.renameSession(sessionId(), { title: next })
       setSession(updated)
       cacheSession(updated)
-      setStatus("Session renamed")
+      setStatus(`Renamed to “${updated.title}”`)
     } catch (error) {
       systemBlock(`Rename failed: ${error instanceof Error ? error.message : String(error)}`, "error")
     }
   }
+
+  const openRenameOverlay = () =>
+    openOverlay(
+      {
+        kind: "input",
+        title: "Rename session",
+        value: "",
+        hint: `new title · current: ${session().title}`,
+        action: "rename",
+      },
+      [],
+      "",
+    )
 
   const closeSessionTab = async (id: string) => {
     tabsInitialized = true
@@ -1252,13 +1270,15 @@ export function App(props: AppProps) {
       case "/new":
         await newSession()
         return
-      case "/rename":
-        openOverlay(
-          { kind: "input", title: "Rename session", value: session().title, hint: "new title", action: "rename" },
-          [],
-          session().title,
-        )
+      case "/rename": {
+        const title = args.join(" ").trim()
+        if (!title) {
+          openRenameOverlay()
+        } else {
+          await renameCurrentSession(title)
+        }
         return
+      }
       case "/delete":
         openOverlay(
           {
@@ -1426,13 +1446,8 @@ export function App(props: AppProps) {
     else if (name === "l" || name === "s") void openResume(true)
     else if (name === "p" || name === "[") cycleSession(-1)
     else if (name === "]") cycleSession(1)
-    else if (name === "r") {
-      openOverlay(
-        { kind: "input", title: "Rename session", value: session().title, hint: "new title", action: "rename" },
-        [],
-        session().title,
-      )
-    } else if (name === "x") void exportConversation()
+    else if (name === "r") openRenameOverlay()
+    else if (name === "x") void exportConversation()
     else if (name === "d") {
       openOverlay(
         {
@@ -1814,7 +1829,7 @@ export function App(props: AppProps) {
     }
   })
 
-  onAnimationTick(4, () => {
+  onAnimationTick(12, () => {
     if (!busy()) return
     setTick((value) => value + 1)
     if (startedAt > 0) setElapsed(Date.now() - startedAt)
@@ -1871,14 +1886,14 @@ export function App(props: AppProps) {
               gap={1}
               paddingLeft={1}
               paddingRight={1}
-              backgroundColor={active() ? theme.focusBackground : theme.surface}
+              backgroundColor={active() ? theme.focusBackground : theme.surfaceRaised}
               onMouseDown={(event: MouseEvent) => {
                 if (event.button !== 0) return
                 event.stopPropagation()
                 void switchToSession(item.id)
               }}
             >
-              <text fg={active() ? theme.accent : theme.textFaint}>{active() ? "•" : "○"}</text>
+              <text fg={active() ? theme.assistantRail : theme.textFaint}>{active() ? "•" : "○"}</text>
               <text fg={active() ? theme.focusText : theme.textMuted}>{truncate(item.title, 18)}</text>
               <box
                 height={1}
@@ -1919,10 +1934,10 @@ export function App(props: AppProps) {
     return (
       <box width={width()} height={inputHeight() + 5} flexShrink={0} flexDirection="column">
         <box height={1} flexDirection="row">
-          <text fg={theme.borderStrong}>┃</text>
+          <text fg={theme.userRail}>┃</text>
         </box>
         <box flexDirection="row" gap={2}>
-          <text fg={theme.borderStrong}>┃</text>
+          <text fg={theme.userRail}>┃</text>
           <textarea
             ref={(element) => {
               promptRef = element ?? undefined
@@ -1953,10 +1968,10 @@ export function App(props: AppProps) {
           />
         </box>
         <box height={1} flexDirection="row">
-          <text fg={theme.borderStrong}>┃</text>
+          <text fg={theme.userRail}>┃</text>
         </box>
         <box height={1} flexDirection="row" gap={1} alignItems="center">
-          <text fg={theme.borderStrong}>┃</text>
+          <text fg={theme.userRail}>┃</text>
           <text fg={theme.accent}>{composerProps.welcome ? ` ${labelMode(mode())}` : labelMode(mode())}</text>
           <text fg={theme.textFaint}>·</text>
           <text fg={theme.textMuted}>{modelName(modelId())}</text>
@@ -1965,8 +1980,8 @@ export function App(props: AppProps) {
           </For>
         </box>
         <box flexDirection="row">
-          <text fg={theme.borderStrong}>╹</text>
-          <text fg={theme.border}>{"▀".repeat(Math.max(8, width() - 2))}</text>
+          <text fg={theme.userRail}>╹</text>
+          <text fg={theme.divider}>{"▀".repeat(Math.max(8, width() - 2))}</text>
         </box>
         <box height={1} flexDirection="row" justifyContent="space-between">
           <text fg={theme.textFaint}>{composerProps.welcome ? welcomePath() : props.projectPath}</text>
@@ -1998,11 +2013,11 @@ export function App(props: AppProps) {
       return (
         <box flexDirection="column" gap={0}>
           <box height={1} flexDirection="row" gap={1}>
-            <text fg={theme.borderStrong}>┃</text>
+            <text fg={theme.userRail}>┃</text>
             <text fg={theme.textFaint}>You</text>
           </box>
           <box flexDirection="row" gap={1}>
-            <text fg={theme.borderStrong}>┃</text>
+            <text fg={theme.userRail}>┃</text>
             <box flexDirection="column" flexGrow={1} paddingLeft={1}>
               <RichText text={block.text} color={theme.text} />
             </box>
@@ -2079,7 +2094,7 @@ export function App(props: AppProps) {
     return (
       <box flexDirection="column" gap={0} paddingLeft={4}>
         <box height={1} flexDirection="row" gap={1} alignItems="center">
-          <text fg={theme.accent}>◆</text>
+          <text fg={theme.assistantRail}>◆</text>
           <text fg={theme.greeting}>{block.title ?? "Lavocode"}</text>
         </box>
         <RichText text={block.text} color={theme.text} />
@@ -2097,7 +2112,9 @@ export function App(props: AppProps) {
         {() => (
           <>
             <SessionStrip />
-            <box height={1} />
+            <box height={1} flexDirection="row" paddingLeft={1} paddingRight={1}>
+              <text fg={theme.divider}>{"─".repeat(Math.max(8, dimensions().width - 2))}</text>
+            </box>
           </>
         )}
       </For>
@@ -2106,7 +2123,7 @@ export function App(props: AppProps) {
           <box flexGrow={1} flexDirection="column">
             <box height={welcomeTopSpacer()} />
             <box flexDirection="column" alignItems="center">
-              <For each={WORDMARK}>{(line) => <text fg={theme.text}>{line}</text>}</For>
+              <For each={WORDMARK}>{(line) => <text fg={theme.greeting}>{line}</text>}</For>
             </box>
             <box height={1} />
             <box height={1} flexDirection="row" justifyContent="center">
@@ -2161,12 +2178,12 @@ export function App(props: AppProps) {
                   <box width={34} padding={1} flexDirection="column" gap={0}>
                     <text fg={theme.text}>{session().title}</text>
                     <text fg={theme.textFaint}>{formatSessionDate(session())}</text>
-                    <box height={1} />
-                    <text fg={theme.textMuted}>Context</text>
+                    <text fg={theme.divider}>{"─".repeat(30)}</text>
+                    <text fg={theme.section}>Context</text>
                     <text fg={theme.text}>{`${contextTokens().toLocaleString()} tokens`}</text>
                     <text fg={theme.textFaint}>{`${contextPercent()}% used`}</text>
-                    <box height={1} />
-                    <text fg={theme.greeting}>Getting started</text>
+                    <text fg={theme.divider}>{"─".repeat(30)}</text>
+                    <text fg={theme.section}>Getting started</text>
                     <text fg={theme.textMuted} wrapMode="word">
                       Lavocode includes free models so you can start immediately.
                     </text>
@@ -2174,8 +2191,8 @@ export function App(props: AppProps) {
                       Connect from free, BYOK, or local providers.
                     </text>
                     <text fg={theme.textMuted}>Connect provider /connect</text>
-                    <box height={1} />
-                    <text fg={theme.accent}>Session</text>
+                    <text fg={theme.divider}>{"─".repeat(30)}</text>
+                    <text fg={theme.section}>Session</text>
                     <text fg={theme.textMuted}>{`agent  ${agentId()}`}</text>
                     <text fg={theme.textMuted}>{`model  ${modelName(modelId())}`}</text>
                     <text fg={theme.textMuted}>{`mode   ${labelMode(mode())}`}</text>
@@ -2205,7 +2222,7 @@ export function App(props: AppProps) {
 
             <box height={1} flexDirection="row" alignItems="center" gap={1} paddingLeft={2}>
               <For each={one(busy() ? true : undefined)}>
-                {() => <text fg={theme.accent}>{nucleusFrame(tick())}</text>}
+                {() => <text fg={theme.workingDot}>{workingDots(tick())}</text>}
               </For>
               <text fg={status() === "Ready" ? theme.textMuted : theme.accent}>{footerText()}</text>
             </box>
@@ -2265,7 +2282,7 @@ export function App(props: AppProps) {
               Math.max(overlayHeight(), composerPromptHeight() + 6),
               Math.max(8, dimensions().height - overlayTop() - 1),
             )}
-            backgroundColor={theme.background}
+            backgroundColor={theme.surface}
             border
             borderColor={theme.borderStrong}
             padding={1}
@@ -2273,7 +2290,7 @@ export function App(props: AppProps) {
             gap={1}
           >
             <box height={1} flexDirection="row" justifyContent="space-between">
-              <text fg={theme.accent}>{overlayTitle()}</text>
+              <text fg={theme.section}>{overlayTitle()}</text>
               <text fg={theme.textFaint}>esc</text>
             </box>
 

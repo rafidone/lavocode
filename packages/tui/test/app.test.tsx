@@ -509,6 +509,113 @@ describe("App render smoke", () => {
     }
   }, 30_000)
 
+  test("renames the current session from an inline /rename command", async () => {
+    let renamedId = ""
+    let renamedTitle = ""
+    const renameClient: TuiClient = {
+      ...client,
+      renameSession: async (id, input) => {
+        renamedId = id
+        renamedTitle = input.title
+        return { ...session, title: input.title, updatedAt: 2 }
+      },
+    }
+    const seed = [{ id: "user-seed", kind: "user" as const, title: "You", text: "hello" }]
+    const setup = await renderSetup(
+      {
+        status: "Ready",
+        blocks: seed,
+        sessions: [session],
+        openSessionIds: [session.id],
+      },
+      150,
+      42,
+      renameClient,
+    )
+    try {
+      await setup.mockInput.typeText("/rename Ship It")
+      await setup.flush()
+      setup.mockInput.pressEnter()
+      await Bun.sleep(20)
+      await setup.flush()
+      expect(renamedId).toBe(session.id)
+      expect(renamedTitle).toBe("Ship It")
+    } finally {
+      await setup.dispose()
+    }
+  }, 30_000)
+
+  test("renames the current session from the interactive /rename prompt", async () => {
+    let renamedTitle = ""
+    const renameClient: TuiClient = {
+      ...client,
+      renameSession: async (_id, input) => {
+        renamedTitle = input.title
+        return { ...session, title: input.title, updatedAt: 2 }
+      },
+    }
+    const setup = await renderSetup(
+      {
+        status: "Ready",
+        blocks: [{ id: "user-seed", kind: "user" as const, title: "You", text: "hello" }],
+        overlay: {
+          kind: "input",
+          title: "Rename session",
+          value: "",
+          hint: `new title · current: ${session.title}`,
+          action: "rename",
+        },
+      },
+      150,
+      42,
+      renameClient,
+    )
+    try {
+      const frame = setup.captureCharFrame()
+      expect(frame).toContain("Rename session")
+      expect(frame).toContain("current: Smoke test")
+      await setup.mockInput.typeText("Interactive Name")
+      await setup.flush()
+      setup.mockInput.pressEnter()
+      await Bun.sleep(20)
+      await setup.flush()
+      expect(renamedTitle).toBe("Interactive Name")
+    } finally {
+      await setup.dispose()
+    }
+  }, 30_000)
+
+  test("does not rename when the interactive title is whitespace-only", async () => {
+    let renameCalls = 0
+    const renameClient: TuiClient = {
+      ...client,
+      renameSession: async () => {
+        renameCalls++
+        return session
+      },
+    }
+    const setup = await renderSetup(
+      {
+        status: "Ready",
+        blocks: [{ id: "user-seed", kind: "user" as const, title: "You", text: "hello" }],
+        overlay: { kind: "input", title: "Rename session", value: "", hint: "new title", action: "rename" },
+      },
+      150,
+      42,
+      renameClient,
+    )
+    try {
+      await setup.mockInput.typeText("   ")
+      await setup.flush()
+      setup.mockInput.pressEnter()
+      await Bun.sleep(20)
+      await setup.flush()
+      expect(renameCalls).toBe(0)
+    } finally {
+      await setup.dispose()
+    }
+  }, 30_000)
+
   test("permanently deletes the selected session from the switch-session overlay", async () => {
     let deletedId = ""
     const switchDeleteClient: TuiClient = {
