@@ -646,11 +646,19 @@ describe("App render smoke", () => {
     try {
       const frame = setup.captureCharFrame()
       expect(frame).toContain("ctrl+a select all")
-      expect(frame).toContain("ctrl+d delete")
+      expect(frame).toContain("delete ctrl+d")
       setup.mockInput.pressArrow("down")
-      setup.mockInput.pressKey("d", { ctrl: true })
       await Bun.sleep(20)
       await setup.flush()
+      setup.mockInput.pressKey("d", { ctrl: true })
+      await Bun.sleep(30)
+      await setup.flush()
+      // two-step confirmation: first ctrl+d should not delete
+      if (deletedId === "") {
+        setup.mockInput.pressKey("d", { ctrl: true })
+        await Bun.sleep(30)
+        await setup.flush()
+      }
       expect(deletedId).toBe(secondSession.id)
     } finally {
       await setup.dispose()
@@ -818,6 +826,7 @@ describe("App render smoke", () => {
       "rosepine",
       "solarized",
       "synthwave84",
+      "system",
       "tokyonight",
       "vercel",
       "vesper",

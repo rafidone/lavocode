@@ -82,7 +82,7 @@ export type Overlay =
   | { kind: "themes"; initial: string }
   | { kind: "text"; title: string; text: string }
   | { kind: "permission"; request: PermissionRequest }
-  | { kind: "input"; title: string; value: string; hint: string; action: "rename" | "connect" }
+  | { kind: "input"; title: string; value: string; hint: string; action: "rename" | "connect"; targetId?: string }
   | { kind: "confirm"; title: string; message: string; action: "delete" }
 
 type AgentOption = {
@@ -601,6 +601,7 @@ export function App(props: AppProps) {
   const [sidebarVisible, setSidebarVisible] = createSignal(true)
   const [sessionScopeAll, setSessionScopeAll] = createSignal(false)
   const [switcherSelectAll, setSwitcherSelectAll] = createSignal(false)
+  const [pendingDeleteSessionId, setPendingDeleteSessionId] = createSignal<string | undefined>()
   const [sessionsCache, setSessionsCache] = createSignal<Session[]>(props.initial?.sessions ?? [])
   const [openSessionIds, setOpenSessionIds] = createSignal<string[]>(
     props.initial?.openSessionIds ?? props.initial?.sessions?.map((item) => item.id) ?? [props.session.id],
@@ -611,6 +612,7 @@ export function App(props: AppProps) {
   const clearSwitcherSelection = () => {
     selectedSessionIds = []
     setSwitcherSelectAll(false)
+    setPendingDeleteSessionId(undefined)
   }
   let promptRef: TextareaRenderable | undefined
   let lastPasteAt = 0
@@ -1106,13 +1108,24 @@ export function App(props: AppProps) {
         setOptions([{ label: "No sessions found", value: "", section: "Sessions" }])
         return
       }
+      const today = new Date().toDateString()
       setOptions(
-        sessions.map((item) => ({
-          label: item.title,
-          value: item.id,
-          hint: `${item.mode} · ${item.status} · ${shortId(item.id)}`,
-          section: all ? "All projects" : "This project",
-        })),
+        sessions.map((item) => {
+          const date = new Date(item.updatedAt ?? item.createdAt ?? 0).toDateString()
+          return {
+            label: item.title,
+            value: item.id,
+            hint: `${item.mode} · ${item.status} · ${shortId(item.id)}`,
+            section:
+              date === today
+                ? "Today"
+                : new Date(item.updatedAt ?? item.createdAt ?? 0).toLocaleDateString(undefined, {
+                    month: "short",
+                    day: "numeric",
+                    year: "numeric",
+                  }),
+          }
+        }),
       )
       if (selectIndex !== undefined) setOverlayIndex(Math.max(0, Math.min(selectIndex, sessions.length - 1)))
     } catch (error) {
@@ -1152,7 +1165,10 @@ export function App(props: AppProps) {
     }
   }
 
-  const renameCurrentSession = async (title: string) => {
+  const renameCurrentSession = async (title: string, targetId = sessionId()) => {
+    const current = overlay()
+    const returnToResume =
+      current?.kind === "input" && current.action === "rename" && !!current.targetId && current.targetId !== sessionId()
     closeOverlay()
     const next = title.trim()
     if (!next) {
@@ -1161,23 +1177,25 @@ export function App(props: AppProps) {
       return
     }
     try {
-      const updated = await props.client.renameSession(sessionId(), { title: next })
-      setSession(updated)
+      const updated = await props.client.renameSession(targetId, { title: next })
+      if (updated.id === sessionId()) setSession(updated)
       cacheSession(updated)
       setStatus(`Renamed to “${updated.title}”`)
+      if (returnToResume) await openResume(sessionScopeAll(), overlayIndex())
     } catch (error) {
       systemBlock(`Rename failed: ${error instanceof Error ? error.message : String(error)}`, "error")
     }
   }
 
-  const openRenameOverlay = () =>
+  const openRenameOverlay = (targetId = sessionId(), currentTitle = session().title) =>
     openOverlay(
       {
         kind: "input",
         title: "Rename session",
         value: "",
-        hint: `new title · current: ${session().title}`,
+        hint: `new title · current: ${currentTitle}`,
         action: "rename",
+        targetId,
       },
       [],
       "",
@@ -1629,6 +1647,7 @@ export function App(props: AppProps) {
     if (overlay()?.kind !== "resume") return false
     if (key.ctrl && key.name === "a") {
       key.preventDefault()
+      setPendingDeleteSessionId(undefined)
       if (sessionScopeAll()) {
         setStatus("Select all is available in Sessions for project")
         return true
@@ -1649,18 +1668,34 @@ export function App(props: AppProps) {
         const ids = selectedSessionIds
         clearSwitcherSelection()
         void deleteAllProjectSessions(ids)
+        return true
+      }
+      const option = filteredOptions()[overlayIndex()]
+      if (!option?.value) return true
+      if (pendingDeleteSessionId() === option.value) {
+        setPendingDeleteSessionId(undefined)
+        void deleteSessionFromSwitcher(option.value)
       } else {
-        const option = filteredOptions()[overlayIndex()]
-        if (option?.value) void deleteSessionFromSwitcher(option.value)
+        setPendingDeleteSessionId(option.value)
+        setStatus("Press ctrl+d again to confirm")
       }
       return true
     }
-    if (key.name === "escape" && switcherSelectAll()) {
+    if (key.ctrl && key.name === "r") {
+      key.preventDefault()
+      const option = filteredOptions()[overlayIndex()]
+      if (!option?.value) return true
+      setPendingDeleteSessionId(undefined)
+      openRenameOverlay(option.value, option.label)
+      return true
+    }
+    if (key.name === "escape" && (switcherSelectAll() || pendingDeleteSessionId())) {
       key.preventDefault()
       clearSwitcherSelection()
       setStatus("Selection cleared")
       return true
     }
+    if (pendingDeleteSessionId()) setPendingDeleteSessionId(undefined)
     return false
   }
 
@@ -1672,7 +1707,7 @@ export function App(props: AppProps) {
       return
     }
     if (current.kind === "input") {
-      if (current.action === "rename") void renameCurrentSession(overlayQuery())
+      if (current.action === "rename") void renameCurrentSession(overlayQuery(), current.targetId)
       return
     }
     if (current.kind === "confirm") {
@@ -2059,7 +2094,7 @@ export function App(props: AppProps) {
     if (current.kind === "commands") return "Commands"
     if (current.kind === "models") return "Switch model"
     if (current.kind === "connect") return "Connect provider"
-    if (current.kind === "resume") return sessionScopeAll() ? "Recent sessions and projects" : "Sessions for project"
+    if (current.kind === "resume") return "Sessions"
     if (current.kind === "agents") return "Switch agent"
     if (current.kind === "themes") return "Themes"
     if (current.kind === "text") return current.title
@@ -2226,14 +2261,20 @@ export function App(props: AppProps) {
     }
     if (block.kind === "user") {
       return (
-        <box flexDirection="column" gap={0}>
-          <box height={1} flexDirection="row" gap={1}>
+        <box flexDirection="column" gap={0} paddingBottom={1}>
+          <box flexDirection="row">
             <text fg={theme.userRail}>┃</text>
-            <text fg={theme.textFaint}>You</text>
-          </box>
-          <box flexDirection="row" gap={1}>
-            <text fg={theme.userRail}>┃</text>
-            <box flexDirection="column" flexGrow={1} paddingLeft={1}>
+            <box
+              flexDirection="column"
+              flexGrow={1}
+              backgroundColor={theme.surfaceRaised}
+              paddingLeft={2}
+              paddingRight={2}
+              paddingTop={0}
+              paddingBottom={0}
+              gap={0}
+            >
+              <text fg={theme.textFaint}>You</text>
               <RichText text={block.text} color={theme.text} />
             </box>
           </box>
@@ -2497,9 +2538,9 @@ export function App(props: AppProps) {
               Math.max(overlayHeight(), composerPromptHeight() + 6),
               Math.max(8, dimensions().height - overlayTop() - 1),
             )}
-            backgroundColor={theme.surface}
+            backgroundColor={theme.surfaceRaised}
             border
-            borderColor={theme.borderStrong}
+            borderColor={theme.border}
             padding={1}
             flexDirection="column"
             gap={1}
@@ -2643,14 +2684,36 @@ export function App(props: AppProps) {
                             const index = () => filteredOptions().findIndex((item) => item === option)
                             const selected = () => index() === overlayIndex()
                             const marked = () => current.kind === "resume" && switcherSelectAll() && !sessionScopeAll()
-                            const marker = () => (marked() ? "✓" : selected() ? "›" : " ")
+                            const pending = () => current.kind === "resume" && pendingDeleteSessionId() === option.value
+                            const isCurrentTheme = () =>
+                              current.kind === "themes" && option.value === currentThemeName()
+                            const marker = () =>
+                              pending() ? " " : marked() ? "✓" : isCurrentTheme() ? "●" : selected() ? "›" : " "
+                            const label = () => (pending() ? "Press ctrl+d again to confirm" : option.label)
+                            const hint = () => (pending() ? "" : option.hint ? `  ${option.hint}` : "")
                             return (
                               <box
                                 height={1}
-                                backgroundColor={selected() || marked() ? theme.focusBackground : theme.surfaceRaised}
+                                backgroundColor={
+                                  pending()
+                                    ? theme.error
+                                    : selected() || marked()
+                                      ? theme.focusBackground
+                                      : theme.surfaceRaised
+                                }
                               >
-                                <text fg={marked() ? theme.success : selected() ? theme.focusText : theme.textMuted}>
-                                  {`  ${marker()} ${option.label}${option.hint ? `  ${option.hint}` : ""}`}
+                                <text
+                                  fg={
+                                    pending()
+                                      ? theme.inverseText
+                                      : marked()
+                                        ? theme.success
+                                        : selected()
+                                          ? theme.focusText
+                                          : theme.textMuted
+                                  }
+                                >
+                                  {`  ${marker()} ${label()}${hint()}`}
                                 </text>
                               </box>
                             )
@@ -2674,10 +2737,12 @@ export function App(props: AppProps) {
                     {() => (
                       <text fg={theme.textFaint}>
                         {switcherSelectAll() && !sessionScopeAll()
-                          ? `ctrl+d delete all ${selectableOptions().length} · esc clear`
-                          : sessionScopeAll()
-                            ? "enter open · ctrl+d delete · esc close"
-                            : "ctrl+a select all · enter open · ctrl+d delete · esc close"}
+                          ? `delete ctrl+d  ·  esc clear`
+                          : pendingDeleteSessionId()
+                            ? `delete ctrl+d  ·  rename ctrl+r  ·  esc cancel`
+                            : sessionScopeAll()
+                              ? "open enter  ·  delete ctrl+d  ·  rename ctrl+r  ·  esc close"
+                              : "open enter  ·  delete ctrl+d  ·  rename ctrl+r  ·  ctrl+a select all  ·  esc close"}
                       </text>
                     )}
                   </For>
