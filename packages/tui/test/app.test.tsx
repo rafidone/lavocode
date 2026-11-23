@@ -8,7 +8,7 @@ import {
   type PermissionRequest,
   type Session,
 } from "@lavocode/schema"
-import { App, type AppInitialState, type Block, type TuiClient } from "../src/app.js"
+import { App, setActiveTheme, type AppInitialState, type Block, type TuiClient } from "../src/app.js"
 
 const session: Session = {
   id: "session-smoke",
@@ -149,6 +149,7 @@ const client: TuiClient = {
 }
 
 async function renderSetup(initial: AppInitialState, width = 100, height = 30, testClient: TuiClient = client) {
+  setActiveTheme("lavocode-mono")
   const setup = await testRender(
     () => <App client={testClient} session={session} projectPath="/workspace" initial={initial} />,
     { width, height, useMouse: true },

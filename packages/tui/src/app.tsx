@@ -26,7 +26,23 @@ import {
   type ToolCall,
 } from "@lavocode/schema"
 import { LavocodeClient } from "@lavocode/client"
-import { formatElapsed, theme, workingDots } from "@lavocode/theme"
+import { formatElapsed, getTheme, themeNames, defaultThemeName, workingDots, type Theme } from "@lavocode/theme"
+
+let currentThemeValue: Theme = getTheme(defaultThemeName)
+const [themeVersion, setThemeVersion] = createSignal(0)
+export const [currentThemeName, setCurrentThemeName] = createSignal(defaultThemeName)
+export const setActiveTheme = (name: string) => {
+  const next = getTheme(name)
+  currentThemeValue = next
+  setCurrentThemeName(themeNames.includes(name) ? name : defaultThemeName)
+  setThemeVersion((value) => value + 1)
+}
+const theme: Theme = new Proxy({} as Theme, {
+  get(_, prop) {
+    themeVersion()
+    return currentThemeValue[prop as keyof Theme]
+  },
+})
 
 export type BlockStatus = "running" | "streaming" | "done" | "error"
 export type AgentPhase = "thinking" | "thought" | "explore" | "action"
@@ -63,6 +79,7 @@ export type Overlay =
   | { kind: "connect"; initial?: string }
   | { kind: "resume" }
   | { kind: "agents" }
+  | { kind: "themes"; initial: string }
   | { kind: "text"; title: string; text: string }
   | { kind: "permission"; request: PermissionRequest }
   | { kind: "input"; title: string; value: string; hint: string; action: "rename" | "connect" }
@@ -115,6 +132,7 @@ export type AppInitialState = {
   mentionIndex?: number
   sessions?: Session[]
   openSessionIds?: string[]
+  themeName?: string
 }
 
 export type AppProps = {
@@ -520,13 +538,14 @@ const COMMANDS: Option[] = [
   { label: "Permissions", value: "/permissions", hint: "", section: "Session" },
   { label: "List agents", value: "/agents", hint: "ctrl+x a", section: "Models and agents" },
   { label: "Toggle build / plan", value: "/mode", hint: "tab", section: "Models and agents" },
+  { label: "Switch theme", value: "/themes", hint: "", section: "System" },
   { label: "Help", value: "/help", hint: "", section: "Help" },
 ]
 
 const HELP_TEXT = `Commands
   /help /models /connect /agents /new /resume
   /rename [title] /delete /clear /export /context
-  /permissions /config /shell <cmd> /mode
+  /permissions /config /themes /shell <cmd> /mode
 
 Keybindings
   enter          Send prompt
@@ -554,6 +573,7 @@ const PROMPT_KEY_BINDINGS: Array<{ name: string; action: "submit" | "newline"; s
 ]
 
 export function App(props: AppProps) {
+  if (props.initial?.themeName) setActiveTheme(props.initial.themeName)
   const dimensions = useTerminalDimensions()
   const [session, setSession] = createSignal(props.session)
   const sessionId = () => session().id
@@ -654,6 +674,21 @@ export function App(props: AppProps) {
       else sections.push({ name, options: [option] })
     }
     return sections
+  })
+
+  createEffect(() => {
+    const current = overlay()
+    if (current?.kind !== "themes") return
+    overlayQuery()
+    const opts = filteredOptions()
+    if (opts.length === 0) return
+    const idx = Math.min(overlayIndex(), opts.length - 1)
+    if (idx !== overlayIndex()) {
+      setOverlayIndex(idx)
+      return
+    }
+    const option = opts[idx]
+    if (option?.value) setActiveTheme(option.value)
   })
   const isWelcome = () => blocks().length === 0 && !busy()
   const cardWidth = createMemo(() => Math.max(40, Math.min(144, dimensions().width - 10)))
@@ -799,7 +834,15 @@ export function App(props: AppProps) {
     if (next) void switchToSession(next.id)
   }
 
+  const revertThemeOverlay = () => {
+    const current = overlay()
+    if (current?.kind === "themes" && !themeOverlayConfirmed) {
+      setActiveTheme(current.initial)
+    }
+  }
+
   const closeOverlay = () => {
+    revertThemeOverlay()
     setOverlay(undefined)
     setOptions([])
     setOverlayQuery("")
@@ -809,6 +852,7 @@ export function App(props: AppProps) {
   }
 
   const openTextOverlay = (title: string, text: string) => {
+    revertThemeOverlay()
     setOverlay({ kind: "text", title, text })
     setOptions([])
     setOverlayQuery("")
@@ -816,6 +860,10 @@ export function App(props: AppProps) {
   }
 
   const openOverlay = (next: Overlay, nextOptions: Option[] = [], query = "") => {
+    const current = overlay()
+    if (current?.kind === "themes" && next.kind !== "themes" && !themeOverlayConfirmed) {
+      setActiveTheme(current.initial)
+    }
     setOverlay(next)
     setOptions(nextOptions)
     setOverlayQuery(query)
@@ -952,6 +1000,51 @@ export function App(props: AppProps) {
       setStatus(`Model: ${modelName(modelIdValue)}`)
     } catch (error) {
       systemBlock(`Model switch failed: ${error instanceof Error ? error.message : String(error)}`, "error")
+    }
+  }
+
+  let themeOverlayConfirmed = false
+
+  const openThemes = () => {
+    const initial = currentThemeName()
+    themeOverlayConfirmed = false
+    const opts = themeNames.map((name) => ({
+      label: name,
+      value: name,
+      hint: name === initial ? "current" : name === defaultThemeName ? "default" : undefined,
+      section: "Themes",
+    }))
+    openOverlay({ kind: "themes", initial }, opts)
+    const index = opts.findIndex((option) => option.value === initial)
+    if (index >= 0) setOverlayIndex(index)
+  }
+
+  const previewThemeOption = () => {
+    const current = overlay()
+    if (current?.kind !== "themes") return
+    const option = filteredOptions()[overlayIndex()]
+    if (option?.value) setActiveTheme(option.value)
+  }
+
+  const confirmThemeSelection = async () => {
+    const current = overlay()
+    if (current?.kind !== "themes") return
+    const option = filteredOptions()[overlayIndex()]
+    const selected = option?.value ?? current.initial
+    themeOverlayConfirmed = true
+    setActiveTheme(selected)
+    closeOverlay()
+    try {
+      const config = await props.client.getConfig()
+      if (config.theme !== selected) {
+        await props.client.putConfig({ ...config, theme: selected })
+      }
+      setStatus(`Theme: ${selected}`)
+    } catch (error) {
+      systemBlock(
+        `Theme saved locally but config update failed: ${error instanceof Error ? error.message : String(error)}`,
+        "error",
+      )
     }
   }
 
@@ -1367,6 +1460,9 @@ export function App(props: AppProps) {
       case "/config":
         await showConfig()
         return
+      case "/themes":
+        openThemes()
+        return
       case "/shell":
         await runShell(args.join(" "))
         return
@@ -1595,6 +1691,7 @@ export function App(props: AppProps) {
     if (current.kind === "models") void selectModel(option.value)
     else if (current.kind === "resume") void resumeSession(option.value)
     else if (current.kind === "agents") void selectAgent(option.value)
+    else if (current.kind === "themes") void confirmThemeSelection()
   }
 
   const applyEvent = (event: Event) => {
@@ -1770,6 +1867,14 @@ export function App(props: AppProps) {
   }
 
   onMount(() => {
+    if (!props.initial?.themeName) {
+      void props.client
+        .getConfig()
+        .then((config) => {
+          if (config.theme) setActiveTheme(config.theme)
+        })
+        .catch(() => {})
+    }
     eventController = new AbortController()
     void subscribeEvents(eventController)
     void refreshSessions()
@@ -1945,6 +2050,7 @@ export function App(props: AppProps) {
     if (current.kind === "connect") return "Connect provider"
     if (current.kind === "resume") return sessionScopeAll() ? "Recent sessions and projects" : "Sessions for project"
     if (current.kind === "agents") return "Switch agent"
+    if (current.kind === "themes") return "Themes"
     if (current.kind === "text") return current.title
     if (current.kind === "permission") return "Permission required"
     if (current.kind === "input") return current.title
@@ -2455,15 +2561,18 @@ export function App(props: AppProps) {
                         backgroundColor={theme.surface}
                         onInput={(value) => {
                           setOverlayQuery(value)
-                          if (current.kind === "resume") clearSwitcherSelection()
+                          if (current.kind === "resume" || current.kind === "themes") clearSwitcherSelection()
+                          if (current.kind === "themes") setOverlayIndex(0)
                         }}
                         onChange={(value) => {
                           setOverlayQuery(value)
-                          if (current.kind === "resume") clearSwitcherSelection()
+                          if (current.kind === "resume" || current.kind === "themes") clearSwitcherSelection()
+                          if (current.kind === "themes") setOverlayIndex(0)
                         }}
                         onContentChange={(value) => {
                           setOverlayQuery(typeof value === "string" ? value : (overlayInputRef?.plainText ?? ""))
-                          if (current.kind === "resume") clearSwitcherSelection()
+                          if (current.kind === "resume" || current.kind === "themes") clearSwitcherSelection()
+                          if (current.kind === "themes") setOverlayIndex(0)
                         }}
                         onSubmit={() => selectCurrentOption()}
                         onKeyDown={(key) => {
@@ -2555,6 +2664,10 @@ export function App(props: AppProps) {
                   <For each={one(current.kind === "input" ? true : undefined)}>
                     {() => <text fg={theme.textFaint}>enter rename · esc cancel</text>}
                   </For>
+
+                  <For each={one(current.kind === "themes" ? true : undefined)}>
+                    {() => <text fg={theme.textFaint}>enter select · esc cancel</text>}
+                  </For>
                 </box>
               )}
             </For>
@@ -2568,6 +2681,8 @@ export function App(props: AppProps) {
 export async function launchTui(options: TuiOptions): Promise<void> {
   const detail = options.sessionId ? await options.client.getSession(options.sessionId) : undefined
   const session = detail?.session ?? (await options.client.createSession({ projectPath: options.projectPath }))
+  const config = await options.client.getConfig().catch(() => undefined)
+  if (config?.theme) setActiveTheme(config.theme)
 
   const renderer = await createCliRenderer({ exitOnCtrlC: true })
   const destroyed = new Promise<void>((resolveDestroyed) => {
@@ -2580,7 +2695,7 @@ export async function launchTui(options: TuiOptions): Promise<void> {
         client={options.client}
         session={session}
         projectPath={options.projectPath}
-        initial={{ blocks: detail ? blocksFromDetail(detail) : [] }}
+        initial={{ blocks: detail ? blocksFromDetail(detail) : [], themeName: config?.theme }}
       />
     ),
     renderer,
