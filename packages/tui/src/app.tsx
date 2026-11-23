@@ -587,6 +587,11 @@ export function App(props: AppProps) {
   )
 
   let tabsInitialized = Boolean(props.initial?.openSessionIds ?? props.initial?.sessions)
+  let selectedSessionIds: string[] = []
+  const clearSwitcherSelection = () => {
+    selectedSessionIds = []
+    setSwitcherSelectAll(false)
+  }
   let promptRef: TextareaRenderable | undefined
   let lastPasteAt = 0
   let overlayInputRef: InputRenderable | undefined
@@ -639,7 +644,7 @@ export function App(props: AppProps) {
       )
       .slice(0, 5)
   })
-  const selectableCount = () => options().filter((option) => Boolean(option.value)).length
+  const selectableOptions = createMemo(() => filteredOptions().filter((option) => Boolean(option.value)))
   const optionSections = createMemo(() => {
     const sections: Array<{ name: string; options: Option[] }> = []
     for (const option of filteredOptions()) {
@@ -799,7 +804,7 @@ export function App(props: AppProps) {
     setOptions([])
     setOverlayQuery("")
     setOverlayIndex(0)
-    setSwitcherSelectAll(false)
+    clearSwitcherSelection()
     focusPrompt()
   }
 
@@ -815,7 +820,7 @@ export function App(props: AppProps) {
     setOptions(nextOptions)
     setOverlayQuery(query)
     setOverlayIndex(0)
-    if (next.kind !== "resume") setSwitcherSelectAll(false)
+    if (next.kind !== "resume") clearSwitcherSelection()
     if (
       next.kind === "input" ||
       next.kind === "connect" ||
@@ -989,7 +994,7 @@ export function App(props: AppProps) {
 
   const openResume = async (all = sessionScopeAll(), selectIndex?: number) => {
     setSessionScopeAll(all)
-    setSwitcherSelectAll(false)
+    clearSwitcherSelection()
     openOverlay({ kind: "resume" }, [{ label: "Loading sessions…", value: "", section: "Sessions" }])
     try {
       const sessions = await props.client.listSessions(all ? { all: true } : { projectPath: props.projectPath })
@@ -1151,36 +1156,31 @@ export function App(props: AppProps) {
     await openResume(sessionScopeAll(), selectedIndex)
   }
 
-  const deleteAllProjectSessions = async () => {
-    if (!switcherSelectAll() || sessionScopeAll()) return
-    let sessions: Session[] = []
-    try {
-      sessions = await props.client.listSessions({ projectPath: props.projectPath })
-    } catch (error) {
-      systemBlock(`Unable to list sessions: ${error instanceof Error ? error.message : String(error)}`, "error")
-      return
-    }
-    const ids = Array.from(new Set([...sessions.map((item) => item.id), sessionId()].filter(Boolean)))
+  const deleteAllProjectSessions = async (ids: string[]) => {
+    const targetIds = Array.from(new Set(ids.filter(Boolean)))
+    if (targetIds.length === 0 || sessionScopeAll()) return
     closeOverlay()
     tabsInitialized = true
-    setOpenSessionIds([])
-    setSessionsCache([])
-    setStatus(`Deleting ${ids.length} project sessions…`)
+    setOpenSessionIds((current) => current.filter((id) => !targetIds.includes(id)))
+    setStatus(`Deleting ${targetIds.length} project sessions…`)
     let deleted = 0
     let failed = 0
-    for (const id of ids) {
+    for (const id of targetIds) {
       try {
-        await props.client.deleteSession(id)
-        deleted++
+        const ok = await props.client.deleteSession(id)
+        if (ok) deleted++
+        else failed++
       } catch {
         failed++
       }
     }
     try {
+      const remaining = await props.client.listSessions({ projectPath: props.projectPath })
+      setSessionsCache(remaining)
       const created = await props.client.createSession({ projectPath: props.projectPath })
-      setSessionsCache([])
       setOpenSessionIds([created.id])
       resetSessionView(created)
+      setSessionsCache((current) => (current.some((item) => item.id === created.id) ? current : [created, ...current]))
       setStatus(
         failed > 0
           ? `Deleted ${deleted} sessions · ${failed} failed · new session ready`
@@ -1528,29 +1528,31 @@ export function App(props: AppProps) {
         setStatus("Select all is available in Sessions for project")
         return true
       }
-      setOverlayQuery("")
+      selectedSessionIds = selectableOptions().map((option) => option.value)
+      if (selectedSessionIds.length === 0) {
+        setStatus("No project sessions to select")
+        return true
+      }
       setOverlayIndex(0)
       setSwitcherSelectAll(true)
-      setStatus(`All ${selectableCount()} project sessions selected · ctrl+d delete all`)
+      setStatus(`All ${selectedSessionIds.length} project sessions selected · ctrl+d delete all`)
       return true
     }
     if (key.ctrl && key.name === "d") {
       key.preventDefault()
-      if (switcherSelectAll() && !sessionScopeAll()) void deleteAllProjectSessions()
-      else {
+      if (switcherSelectAll() && selectedSessionIds.length > 0 && !sessionScopeAll()) {
+        const ids = selectedSessionIds
+        clearSwitcherSelection()
+        void deleteAllProjectSessions(ids)
+      } else {
         const option = filteredOptions()[overlayIndex()]
         if (option?.value) void deleteSessionFromSwitcher(option.value)
       }
       return true
     }
-    if (key.ctrl && key.name === "o") {
-      key.preventDefault()
-      void openResume(!sessionScopeAll())
-      return true
-    }
     if (key.name === "escape" && switcherSelectAll()) {
       key.preventDefault()
-      setSwitcherSelectAll(false)
+      clearSwitcherSelection()
       setStatus("Selection cleared")
       return true
     }
@@ -1810,11 +1812,6 @@ export function App(props: AppProps) {
     if (key.ctrl && key.name === "p") {
       key.preventDefault()
       openCommands()
-      return
-    }
-    if (key.ctrl && key.name === "o") {
-      key.preventDefault()
-      void openResume(true)
       return
     }
     if (handleSwitcherKey(key)) return
@@ -2458,15 +2455,15 @@ export function App(props: AppProps) {
                         backgroundColor={theme.surface}
                         onInput={(value) => {
                           setOverlayQuery(value)
-                          if (current.kind === "resume") setSwitcherSelectAll(false)
+                          if (current.kind === "resume") clearSwitcherSelection()
                         }}
                         onChange={(value) => {
                           setOverlayQuery(value)
-                          if (current.kind === "resume") setSwitcherSelectAll(false)
+                          if (current.kind === "resume") clearSwitcherSelection()
                         }}
                         onContentChange={(value) => {
                           setOverlayQuery(typeof value === "string" ? value : (overlayInputRef?.plainText ?? ""))
-                          if (current.kind === "resume") setSwitcherSelectAll(false)
+                          if (current.kind === "resume") clearSwitcherSelection()
                         }}
                         onSubmit={() => selectCurrentOption()}
                         onKeyDown={(key) => {
@@ -2474,7 +2471,7 @@ export function App(props: AppProps) {
                           if (key.name === "escape") {
                             key.preventDefault()
                             if (current.kind === "resume" && switcherSelectAll()) {
-                              setSwitcherSelectAll(false)
+                              clearSwitcherSelection()
                               setStatus("Selection cleared")
                               return
                             }
@@ -2483,13 +2480,13 @@ export function App(props: AppProps) {
                           }
                           if (key.name === "down") {
                             key.preventDefault()
-                            setSwitcherSelectAll(false)
+                            clearSwitcherSelection()
                             setOverlayIndex((index) => (index + 1) % Math.max(filteredOptions().length, 1))
                             return
                           }
                           if (key.name === "up") {
                             key.preventDefault()
-                            setSwitcherSelectAll(false)
+                            clearSwitcherSelection()
                             setOverlayIndex(
                               (index) =>
                                 (index - 1 + Math.max(filteredOptions().length, 1)) %
@@ -2512,7 +2509,7 @@ export function App(props: AppProps) {
                   >
                     {() => (
                       <text fg={theme.success}>
-                        {`All ${selectableCount()} project sessions selected · ctrl+d delete all`}
+                        {`All ${selectableOptions().length} project sessions selected · ctrl+d delete all`}
                       </text>
                     )}
                   </For>
@@ -2547,10 +2544,10 @@ export function App(props: AppProps) {
                     {() => (
                       <text fg={theme.textFaint}>
                         {switcherSelectAll() && !sessionScopeAll()
-                          ? `ctrl+d delete all ${selectableCount()} · esc clear · ctrl+o all projects`
+                          ? `ctrl+d delete all ${selectableOptions().length} · esc clear`
                           : sessionScopeAll()
-                            ? "ctrl+o this project · enter open · ctrl+d delete · esc close"
-                            : "ctrl+o all projects · ctrl+a select all · enter open · ctrl+d delete · esc close"}
+                            ? "enter open · ctrl+d delete · esc close"
+                            : "ctrl+a select all · enter open · ctrl+d delete · esc close"}
                       </text>
                     )}
                   </For>

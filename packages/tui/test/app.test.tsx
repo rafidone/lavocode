@@ -726,4 +726,58 @@ describe("App render smoke", () => {
       await setup.dispose()
     }
   }, 30_000)
+
+  test("select-all deletes only the visible project sessions", async () => {
+    const allSessions: Session[] = Array.from({ length: 7 }, (_, index) => ({
+      ...session,
+      id: `session-visible-${index}`,
+      title: `Visible session ${index}`,
+      createdAt: index + 10,
+      updatedAt: index + 10,
+    }))
+    const visibleIds = allSessions.slice(0, 5).map((item) => item.id)
+    const deletedIds: string[] = []
+    const visibleOnlyClient: TuiClient = {
+      ...client,
+      listSessions: async () => (deletedIds.length >= visibleIds.length ? [] : allSessions),
+      deleteSession: async (id) => {
+        deletedIds.push(id)
+        return { ok: true }
+      },
+      createSession: async () => ({
+        ...session,
+        id: "session-fresh",
+        title: "Fresh session",
+        createdAt: 99,
+        updatedAt: 99,
+      }),
+    }
+    const setup = await renderSetup(
+      {
+        status: "Ready",
+        overlay: { kind: "resume" },
+        options: allSessions.map((item) => ({
+          label: item.title,
+          value: item.id,
+          section: "This project",
+        })),
+      },
+      150,
+      42,
+      visibleOnlyClient,
+    )
+    try {
+      const before = setup.captureCharFrame()
+      expect(before).not.toContain("ctrl+o")
+      setup.mockInput.pressKey("a", { ctrl: true })
+      await Bun.sleep(20)
+      await setup.flush()
+      setup.mockInput.pressKey("d", { ctrl: true })
+      await Bun.sleep(50)
+      await setup.flush()
+      expect(deletedIds.sort()).toEqual(visibleIds.sort())
+    } finally {
+      await setup.dispose()
+    }
+  }, 30_000)
 })
