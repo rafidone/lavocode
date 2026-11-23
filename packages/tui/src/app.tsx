@@ -2366,10 +2366,12 @@ export function App(props: AppProps) {
         </box>
       )
     }
+    const assistantPulse = () =>
+      block.status === "running" || block.status === "streaming" ? Math.floor(tick() / 6) % 2 === 0 : true
     return (
       <box flexDirection="column" gap={0} paddingLeft={4}>
         <box height={1} flexDirection="row" gap={1} alignItems="center">
-          <text fg={theme.assistantRail}>◆</text>
+          <text fg={assistantPulse() ? theme.assistantRail : theme.textFaint}>◆</text>
           <text fg={theme.greeting}>{block.title ?? "Lavocode"}</text>
         </box>
         <RichText text={block.text} color={theme.text} />
