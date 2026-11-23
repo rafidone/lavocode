@@ -2263,13 +2263,28 @@ export function App(props: AppProps) {
         <box height={1} flexDirection="row" justifyContent="space-between">
           <text fg={theme.textFaint}>{composerProps.welcome ? welcomePath() : props.projectPath}</text>
           <For each={one(composerProps.welcome ? true : undefined)}>
-            {() => <text fg={theme.textFaint}>{welcomeHint}</text>}
+            {() => (
+              <box flexDirection="row" gap={0}>
+                <text fg="#ffffff" attributes={TextAttributes.BOLD}>
+                  shift+tab
+                </text>
+                <text fg={theme.textFaint}> agents </text>
+                <text fg="#ffffff" attributes={TextAttributes.BOLD}>
+                  ctrl+p
+                </text>
+                <text fg={theme.textFaint}> commands</text>
+              </box>
+            )}
           </For>
           <For each={one(composerProps.welcome ? undefined : true)}>
             {() => (
-              <text
-                fg={theme.textFaint}
-              >{`${compactCount(contextTokens())} (${contextPercent()}%) · ctrl+p commands`}</text>
+              <box flexDirection="row" gap={0}>
+                <text fg={theme.textFaint}>{`${compactCount(contextTokens())} (${contextPercent()}%) · `}</text>
+                <text fg="#ffffff" attributes={TextAttributes.BOLD}>
+                  ctrl+p
+                </text>
+                <text fg={theme.textFaint}> commands</text>
+              </box>
             )}
           </For>
         </box>
