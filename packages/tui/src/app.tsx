@@ -423,12 +423,12 @@ function throughput(block: Block): string | undefined {
   return `${(block.outputTokens / seconds).toFixed(1)} tok/s`
 }
 
-// A clean, custom monochrome wordmark. Each glyph is 5x3 with a one-column
-// gap, so the header keeps OpenCode's proportions without reusing its logo.
+// A clean, custom monochrome wordmark inspired by OpenCode's modern terminal
+// logo style, with uniform glyphs and consistent spacing for Lavocode branding.
 const WORDMARK = [
-  "█      ███  █   █ █████  ████ █████ ████  █████",
-  "█     █   █ █   █ █   █ █     █   █ █   █ █    ",
-  "█████ █   █  ███  █████  ████ █████ ████  █████",
+  "█     ▄▀▀▄  █   █ ▄▀▀▄  ▄▀▀▀  ▄▀▀▄  █▀▀▄  █▀▀▀ ",
+  "█     █▀▀█   ▀▄▀  █  █  █     █  █  █  █  █▀▀  ",
+  "▀▀▀▀▀ ▀  ▀    ▀    ▀▀    ▀▀▀   ▀▀   ▀▀▀   ▀▀▀▀ ",
 ]
 
 function formatSessionDate(session: Session): string {
@@ -2263,15 +2263,15 @@ export function App(props: AppProps) {
       return (
         <box flexDirection="column" gap={0} paddingBottom={1}>
           <box flexDirection="row">
-            <text fg={theme.userRail}>┃</text>
+            <box width={1} flexShrink={0} backgroundColor={theme.userRail} />
             <box
               flexDirection="column"
               flexGrow={1}
               backgroundColor={theme.surfaceRaised}
-              paddingLeft={2}
-              paddingRight={2}
-              paddingTop={0}
-              paddingBottom={0}
+              paddingLeft={3}
+              paddingRight={3}
+              paddingTop={1}
+              paddingBottom={1}
               gap={0}
             >
               <text fg={theme.textFaint}>You</text>
