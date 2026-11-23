@@ -657,17 +657,26 @@ export function App(props: AppProps) {
   const filteredOptions = createMemo(() => {
     const query = overlayQuery().trim().toLowerCase()
     const source = options()
-    if (!query) return source.slice(0, 5)
-    return source
-      .filter((option) =>
-        `${option.label} ${option.hint ?? ""} ${option.value} ${option.section ?? ""}`.toLowerCase().includes(query),
-      )
-      .slice(0, 5)
+    const matched = !query
+      ? source
+      : source.filter((option) =>
+          `${option.label} ${option.hint ?? ""} ${option.value} ${option.section ?? ""}`.toLowerCase().includes(query),
+        )
+    return matched
+  })
+  const visibleOptionWindow = createMemo(() => {
+    const all = filteredOptions()
+    const maxVisible = 12
+    if (all.length <= maxVisible) return { items: all, start: 0 }
+    const selected = Math.max(0, Math.min(overlayIndex(), all.length - 1))
+    let start = Math.max(0, selected - Math.floor(maxVisible / 2))
+    start = Math.min(start, Math.max(0, all.length - maxVisible))
+    return { items: all.slice(start, start + maxVisible), start }
   })
   const selectableOptions = createMemo(() => filteredOptions().filter((option) => Boolean(option.value)))
   const optionSections = createMemo(() => {
     const sections: Array<{ name: string; options: Option[] }> = []
-    for (const option of filteredOptions()) {
+    for (const option of visibleOptionWindow().items) {
       const name = option.section ?? "Options"
       const existing = sections.find((section) => section.name === name)
       if (existing) existing.options.push(option)
@@ -2038,8 +2047,10 @@ export function App(props: AppProps) {
     if (current.kind === "permission") return 16
     if (current.kind === "connect" || current.kind === "input") return 12
     if (current.kind === "confirm") return 11
-    if (current.kind === "resume") return Math.max(12, Math.min(20, 10 + filteredOptions().length * 2))
-    return Math.max(10, Math.min(18, 8 + filteredOptions().length * 2))
+    const visible = Math.min(filteredOptions().length, 12)
+    const sections = optionSections().length
+    if (current.kind === "resume") return Math.max(12, Math.min(24, 10 + visible + sections))
+    return Math.max(10, Math.min(24, 8 + visible + sections))
   }
 
   const overlayTitle = () => {
@@ -2647,6 +2658,16 @@ export function App(props: AppProps) {
                         </For>
                       </box>
                     )}
+                  </For>
+
+                  <For
+                    each={one(
+                      filteredOptions().length > visibleOptionWindow().items.length
+                        ? `${visibleOptionWindow().start + 1}-${visibleOptionWindow().start + visibleOptionWindow().items.length} of ${filteredOptions().length}`
+                        : undefined,
+                    )}
+                  >
+                    {(value) => <text fg={theme.textFaint}>{value}</text>}
                   </For>
 
                   <For each={one(current.kind === "resume" ? true : undefined)}>

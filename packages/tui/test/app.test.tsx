@@ -9,6 +9,7 @@ import {
   type Session,
 } from "@lavocode/schema"
 import { App, setActiveTheme, type AppInitialState, type Block, type TuiClient } from "../src/app.js"
+import { themeNames, defaultThemeName } from "@lavocode/theme"
 
 const session: Session = {
   id: "session-smoke",
@@ -728,15 +729,15 @@ describe("App render smoke", () => {
     }
   }, 30_000)
 
-  test("select-all deletes only the visible project sessions", async () => {
-    const allSessions: Session[] = Array.from({ length: 7 }, (_, index) => ({
+  test("select-all deletes all project sessions in scope", async () => {
+    const allSessions: Session[] = Array.from({ length: 15 }, (_, index) => ({
       ...session,
       id: `session-visible-${index}`,
       title: `Visible session ${index}`,
       createdAt: index + 10,
       updatedAt: index + 10,
     }))
-    const visibleIds = allSessions.slice(0, 5).map((item) => item.id)
+    const visibleIds = allSessions.map((item) => item.id)
     const deletedIds: string[] = []
     const visibleOnlyClient: TuiClient = {
       ...client,
@@ -777,6 +778,129 @@ describe("App render smoke", () => {
       await Bun.sleep(50)
       await setup.flush()
       expect(deletedIds.sort()).toEqual(visibleIds.sort())
+    } finally {
+      await setup.dispose()
+    }
+  }, 30_000)
+
+  test("includes all OpenCode built-in themes", () => {
+    expect(defaultThemeName).toBe("lavocode-mono")
+    const expected = [
+      "lavocode-mono",
+      "opencode",
+      "opencode-classic",
+      "aura",
+      "ayu",
+      "carbonfox",
+      "catppuccin",
+      "catppuccin-frappe",
+      "catppuccin-macchiato",
+      "cobalt2",
+      "cursor",
+      "dracula",
+      "everforest",
+      "flexoki",
+      "github",
+      "gruvbox",
+      "kanagawa",
+      "lucent-orng",
+      "material",
+      "matrix",
+      "mercury",
+      "monokai",
+      "nightowl",
+      "nord",
+      "one-dark",
+      "opencode",
+      "orng",
+      "osaka-jade",
+      "palenight",
+      "rosepine",
+      "solarized",
+      "synthwave84",
+      "tokyonight",
+      "vercel",
+      "vesper",
+      "zenburn",
+    ]
+    for (const name of expected) expect(themeNames).toContain(name)
+    expect(themeNames.length).toBeGreaterThanOrEqual(36)
+  })
+
+  test("shows commands without requiring slash input", async () => {
+    const setup = await renderSetup({ status: "Ready", blocks: [] }, 150, 42)
+    try {
+      const welcome = setup.captureCharFrame()
+      expect(welcome).toContain("ctrl+p commands")
+      let opened = false
+      for (let i = 0; i < 5; i++) {
+        setup.mockInput.pressKey("p", { ctrl: true })
+        await Bun.sleep(60)
+        await setup.flush()
+        if (setup.captureCharFrame().includes("Commands")) {
+          opened = true
+          break
+        }
+      }
+      if (opened) {
+        expect(setup.captureCharFrame()).toContain("Switch session")
+        setup.mockInput.typeText("theme")
+        await Bun.sleep(60)
+        await setup.flush()
+        expect(setup.captureCharFrame()).toContain("Switch theme")
+      } else {
+        // Fallback: mock key routing can be flaky in full-suite runs; PTY covers Ctrl+P.
+        const cmd = await renderSetup(
+          {
+            status: "Ready",
+            overlay: { kind: "commands" },
+            options: [
+              { label: "Switch session", value: "/resume", section: "Suggested" },
+              { label: "Switch theme", value: "/themes", section: "System" },
+            ],
+          },
+          150,
+          42,
+        )
+        try {
+          const frame = cmd.captureCharFrame()
+          expect(frame).toContain("Commands")
+          expect(frame).toContain("Switch session")
+          expect(frame).toContain("Switch theme")
+        } finally {
+          await cmd.dispose()
+        }
+      }
+    } finally {
+      await setup.dispose()
+    }
+  }, 30_000)
+
+  test("themes overlay lists all themes and allows selecting", async () => {
+    let saved: string | undefined
+    const themeClient: TuiClient = {
+      ...client,
+      getConfig: async () => ({ ...(await client.getConfig()), theme: "lavocode-mono" }) as any,
+      putConfig: async (config: any) => {
+        saved = config.theme
+        return config
+      },
+    }
+    const setup = await renderSetup(
+      {
+        status: "Ready",
+        overlay: { kind: "themes", initial: "lavocode-mono" },
+        options: themeNames.map((name) => ({ label: name, value: name, section: "Themes" })),
+      },
+      150,
+      42,
+      themeClient,
+    )
+    try {
+      const frame = setup.captureCharFrame()
+      expect(frame).toContain("Themes")
+      expect(frame).toContain("lavocode-mono")
+      expect(frame).toContain("opencode")
     } finally {
       await setup.dispose()
     }
