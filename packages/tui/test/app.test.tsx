@@ -643,12 +643,85 @@ describe("App render smoke", () => {
     )
     try {
       const frame = setup.captureCharFrame()
+      expect(frame).toContain("ctrl+a select all")
       expect(frame).toContain("ctrl+d delete")
       setup.mockInput.pressArrow("down")
       setup.mockInput.pressKey("d", { ctrl: true })
       await Bun.sleep(20)
       await setup.flush()
       expect(deletedId).toBe(secondSession.id)
+    } finally {
+      await setup.dispose()
+    }
+  }, 30_000)
+
+  test("surfaces /rename in the command palette options", async () => {
+    const seed = [{ id: "user-seed", kind: "user" as const, title: "You", text: "hello" }]
+    const setup = await renderSetup(
+      {
+        status: "Ready",
+        blocks: seed,
+        overlay: { kind: "commands" },
+        options: [
+          { label: "Switch session", value: "/resume", hint: "ctrl+x l", section: "Suggested" },
+          { label: "New session", value: "/new", hint: "ctrl+x n", section: "Suggested" },
+          { label: "Rename session", value: "/rename", hint: "ctrl+x r", section: "Suggested" },
+          { label: "Switch model", value: "/models", hint: "ctrl+x m", section: "Suggested" },
+          { label: "Connect provider", value: "/connect", hint: "", section: "Suggested" },
+        ],
+      },
+      150,
+      42,
+    )
+    try {
+      const frame = setup.captureCharFrame()
+      expect(frame).toContain("Commands")
+      expect(frame).toContain("Rename session")
+      expect(frame).toContain("ctrl+x r")
+    } finally {
+      await setup.dispose()
+    }
+  }, 30_000)
+
+  test("selects all project sessions and deletes them with ctrl+a then ctrl+d", async () => {
+    const deletedIds: string[] = []
+    let created = 0
+    const deleteAllClient: TuiClient = {
+      ...client,
+      listSessions: async () => (deletedIds.length >= 2 ? [] : [session, secondSession]),
+      deleteSession: async (id) => {
+        deletedIds.push(id)
+        return { ok: true }
+      },
+      createSession: async () => {
+        created++
+        return { ...session, id: "session-fresh", title: "Fresh session", createdAt: 3, updatedAt: 3 }
+      },
+    }
+    const seed = [{ id: "user-seed", kind: "user" as const, title: "You", text: "hello" }]
+    const setup = await renderSetup(
+      {
+        status: "Ready",
+        blocks: seed,
+        overlay: { kind: "resume" },
+        options: [
+          { label: session.title, value: session.id, section: "This project" },
+          { label: secondSession.title, value: secondSession.id, section: "This project" },
+        ],
+      },
+      150,
+      42,
+      deleteAllClient,
+    )
+    try {
+      setup.mockInput.pressKey("a", { ctrl: true })
+      await Bun.sleep(20)
+      await setup.flush()
+      setup.mockInput.pressKey("d", { ctrl: true })
+      await Bun.sleep(50)
+      await setup.flush()
+      expect(deletedIds.sort()).toEqual([session.id, secondSession.id].sort())
+      expect(created).toBe(1)
     } finally {
       await setup.dispose()
     }
