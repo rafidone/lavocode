@@ -113,6 +113,8 @@ export type AppInitialState = {
   contextText?: string
   mentions?: string[]
   mentionIndex?: number
+  sessions?: Session[]
+  openSessionIds?: string[]
 }
 
 export type AppProps = {
@@ -536,8 +538,8 @@ Keybindings
   @              Mention file · @general <task>
   / or ctrl+p    Command palette
   ctrl+x m/a/n/l/r/x/b   Models · agents · new · sessions · rename · export · panel
-  ctrl+x d               Close / delete current session
-  ctrl+d                 Delete selected session in /Switch session
+  ctrl+x d               Permanently delete current session
+  ctrl+d                 Permanently delete selected session in /Switch session
   ctrl+x p/[ /]          Previous / next session
   ctrl+u         Clear prompt
   ctrl+c         Exit`
@@ -577,8 +579,12 @@ export function App(props: AppProps) {
   const [leaderArmed, setLeaderArmed] = createSignal(false)
   const [sidebarVisible, setSidebarVisible] = createSignal(true)
   const [sessionScopeAll, setSessionScopeAll] = createSignal(false)
-  const [sessionsCache, setSessionsCache] = createSignal<Session[]>([])
+  const [sessionsCache, setSessionsCache] = createSignal<Session[]>(props.initial?.sessions ?? [])
+  const [openSessionIds, setOpenSessionIds] = createSignal<string[]>(
+    props.initial?.openSessionIds ?? props.initial?.sessions?.map((item) => item.id) ?? [props.session.id],
+  )
 
+  let tabsInitialized = Boolean(props.initial?.openSessionIds ?? props.initial?.sessions)
   let promptRef: TextareaRenderable | undefined
   let lastPasteAt = 0
   let overlayInputRef: InputRenderable | undefined
@@ -595,12 +601,15 @@ export function App(props: AppProps) {
 
   const wide = createMemo(() => dimensions().width >= 110)
   const showSidebar = createMemo(() => wide() && sidebarVisible())
-  const sessionIndex = createMemo(() => sessionsCache().findIndex((item) => item.id === sessionId()))
   const visibleSessions = createMemo(() => {
     const current = session()
-    const others = sessionsCache().filter((item) => item.id !== current.id)
+    const ids = [current.id, ...openSessionIds().filter((item) => item !== current.id)]
+    const cached = sessionsCache()
     const limit = dimensions().width >= 130 ? 4 : dimensions().width >= 90 ? 2 : 1
-    return [current, ...others].slice(0, limit)
+    return ids
+      .map((id) => (id === current.id ? current : cached.find((item) => item.id === id)))
+      .filter((item): item is Session => item !== undefined)
+      .slice(0, limit)
   })
   const toolTrail = createMemo(() =>
     blocks()
@@ -737,7 +746,15 @@ export function App(props: AppProps) {
 
   const refreshSessions = async () => {
     try {
-      setSessionsCache(await props.client.listSessions({ projectPath: props.projectPath }))
+      const sessions = await props.client.listSessions({ projectPath: props.projectPath })
+      setSessionsCache(sessions)
+      if (!tabsInitialized) {
+        setOpenSessionIds((current) => [
+          ...current,
+          ...sessions.map((item) => item.id).filter((id) => !current.includes(id)),
+        ])
+        tabsInitialized = true
+      }
     } catch {
       // The strip stays usable when a transient list request fails.
     }
@@ -746,11 +763,15 @@ export function App(props: AppProps) {
   const cacheSession = (next: Session) =>
     setSessionsCache((current) => current.map((item) => (item.id === next.id ? next : item)))
 
+  const addOpenSession = (id: string) =>
+    setOpenSessionIds((current) => (current.includes(id) ? current : [...current, id]))
+
   const switchToSession = async (id: string) => {
     if (!id || id === sessionId()) return
     try {
       const detail = await props.client.getSession(id)
       resetSessionView(detail.session, blocksFromDetail(detail))
+      addOpenSession(id)
       setStatus(`Session: ${detail.session.title}`)
       focusPrompt()
     } catch (error) {
@@ -759,10 +780,10 @@ export function App(props: AppProps) {
   }
 
   const cycleSession = (delta: -1 | 1) => {
-    const sessions = sessionsCache()
-    const index = sessionIndex()
-    if (sessions.length < 2 || index < 0) return
-    const next = sessions[(index + delta + sessions.length) % sessions.length]
+    const tabs = visibleSessions()
+    const index = tabs.findIndex((item) => item.id === sessionId())
+    if (tabs.length < 2 || index < 0) return
+    const next = tabs[(index + delta + tabs.length) % tabs.length]
     if (next) void switchToSession(next.id)
   }
 
@@ -991,6 +1012,7 @@ export function App(props: AppProps) {
     try {
       const detail = await props.client.getSession(id)
       resetSessionView(detail.session, blocksFromDetail(detail))
+      addOpenSession(id)
       void props.client
         .context(props.projectPath)
         .then((result) => setContextText(result.text))
@@ -1005,6 +1027,7 @@ export function App(props: AppProps) {
     try {
       const created = await props.client.createSession({ projectPath: props.projectPath })
       resetSessionView(created)
+      addOpenSession(created.id)
       setStatus("New session")
     } catch (error) {
       systemBlock(`New session failed: ${error instanceof Error ? error.message : String(error)}`, "error")
@@ -1024,10 +1047,35 @@ export function App(props: AppProps) {
     }
   }
 
-  const closeSessionById = async (id: string, closeCurrentOverlay = false): Promise<boolean> => {
+  const closeSessionTab = async (id: string) => {
+    tabsInitialized = true
+    const ids = openSessionIds()
+    const index = ids.indexOf(id)
+    if (index < 0) return
+    const remaining = ids.filter((item) => item !== id)
+    setOpenSessionIds(remaining)
+    if (id !== sessionId()) {
+      setStatus("Tab closed")
+      return
+    }
+    const fallbackId = remaining[index] ?? remaining[index - 1] ?? remaining[0]
+    if (fallbackId) {
+      await switchToSession(fallbackId)
+      setStatus(`Tab closed · ${session().title}`)
+      return
+    }
+    await newSession()
+    setStatus("Tab closed · new session ready")
+  }
+
+  const deleteSessionById = async (id: string, closeCurrentOverlay = false): Promise<boolean> => {
     if (!id) return false
+    tabsInitialized = true
+    const previousOpen = openSessionIds()
     const wasCurrent = id === sessionId()
-    const index = sessionIndex()
+    const openIndex = previousOpen.indexOf(id)
+    const remainingOpen = previousOpen.filter((item) => item !== id)
+    setOpenSessionIds(remainingOpen)
     if (closeCurrentOverlay) closeOverlay()
     try {
       await props.client.deleteSession(id)
@@ -1036,34 +1084,35 @@ export function App(props: AppProps) {
       )
       setSessionsCache(remaining)
       if (!wasCurrent) {
-        setStatus("Session closed")
+        setStatus("Session deleted")
         return true
       }
-      if (remaining.length > 0) {
-        const fallback = remaining[Math.min(Math.max(index, 0), remaining.length - 1)]
-        if (fallback) {
-          await switchToSession(fallback.id)
-          setStatus(`Session closed · ${fallback.title}`)
-          return true
-        }
+      const fallbackId = remainingOpen[openIndex] ?? remainingOpen[openIndex - 1] ?? remainingOpen[0]
+      const fallback = fallbackId ? remaining.find((item) => item.id === fallbackId) : undefined
+      if (fallback) {
+        await switchToSession(fallback.id)
+        setStatus(`Session deleted · ${fallback.title}`)
+        return true
       }
       const created = await props.client.createSession({ projectPath: props.projectPath })
       resetSessionView(created)
-      setStatus("Session closed · new session ready")
+      addOpenSession(created.id)
+      setStatus("Session deleted · new session ready")
       return true
     } catch (error) {
+      setOpenSessionIds(previousOpen)
       systemBlock(`Delete failed: ${error instanceof Error ? error.message : String(error)}`, "error")
       return false
     }
   }
 
   const deleteCurrentSession = async () => {
-    await closeSessionById(sessionId(), true)
+    await deleteSessionById(sessionId(), true)
   }
 
   const deleteSessionFromSwitcher = async (id: string) => {
     const wasCurrent = id === sessionId()
-    const deleted = await closeSessionById(id)
+    const deleted = await deleteSessionById(id)
     if (!deleted) return
     if (wasCurrent) {
       closeOverlay()
@@ -1836,7 +1885,7 @@ export function App(props: AppProps) {
                 onMouseDown={(event: MouseEvent) => {
                   if (event.button !== 0) return
                   event.stopPropagation()
-                  void closeSessionById(item.id)
+                  void closeSessionTab(item.id)
                 }}
               >
                 <text fg={theme.error}>×</text>

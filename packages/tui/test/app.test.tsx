@@ -434,37 +434,82 @@ describe("App render smoke", () => {
     }
   }, 30_000)
 
-  test("closes a session from its tab × with a fallback session", async () => {
-    let deletedId = ""
+  test("closes a tab without deleting the session from storage", async () => {
+    let deleteCalls = 0
     let openedId = ""
     const tabClient: TuiClient = {
       ...client,
-      deleteSession: async (id) => {
-        deletedId = id
+      deleteSession: async () => {
+        deleteCalls++
         return { ok: true }
       },
-      listSessions: async () => [secondSession],
+      listSessions: async () => [session, secondSession],
       getSession: async (id) => {
         openedId = id
-        return { session: secondSession, messages: [], parts: [], toolCalls: [] }
+        return {
+          session: id === secondSession.id ? secondSession : session,
+          messages: [],
+          parts: [],
+          toolCalls: [],
+        }
       },
     }
     const seed = [{ id: "user-seed", kind: "user" as const, title: "You", text: "hello" }]
-    const setup = await renderSetup({ status: "Ready", blocks: seed }, 150, 42, tabClient)
+    const setup = await renderSetup(
+      {
+        status: "Ready",
+        blocks: seed,
+        sessions: [session, secondSession],
+        openSessionIds: [session.id, secondSession.id],
+      },
+      150,
+      42,
+      tabClient,
+    )
     try {
       const frame = setup.captureCharFrame()
       expect(frame.split("\n")[0]).toContain("×")
       await setup.mockMouse.click(columnOf(frame, "×"), 0)
       await Bun.sleep(20)
       await setup.flush()
-      expect(deletedId).toBe(session.id)
+      expect(deleteCalls).toBe(0)
       expect(openedId).toBe(secondSession.id)
     } finally {
       await setup.dispose()
     }
   }, 30_000)
 
-  test("deletes the selected session from the switch-session overlay", async () => {
+  test("opens a fresh session when the last tab is closed", async () => {
+    let deleteCalls = 0
+    let createCalls = 0
+    const freshSession: Session = { ...secondSession, id: "session-fresh", title: "Fresh session" }
+    const tabClient: TuiClient = {
+      ...client,
+      deleteSession: async () => {
+        deleteCalls++
+        return { ok: true }
+      },
+      createSession: async () => {
+        createCalls++
+        return freshSession
+      },
+      listSessions: async () => [session],
+    }
+    const seed = [{ id: "user-seed", kind: "user" as const, title: "You", text: "hello" }]
+    const setup = await renderSetup({ status: "Ready", blocks: seed }, 150, 42, tabClient)
+    try {
+      const frame = setup.captureCharFrame()
+      await setup.mockMouse.click(columnOf(frame, "×"), 0)
+      await Bun.sleep(20)
+      await setup.flush()
+      expect(deleteCalls).toBe(0)
+      expect(createCalls).toBe(1)
+    } finally {
+      await setup.dispose()
+    }
+  }, 30_000)
+
+  test("permanently deletes the selected session from the switch-session overlay", async () => {
     let deletedId = ""
     const switchDeleteClient: TuiClient = {
       ...client,
