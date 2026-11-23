@@ -2,6 +2,7 @@ import { createEffect, createMemo, createSignal, For, onCleanup, onMount } from 
 import {
   createCliRenderer,
   CliRenderEvents,
+  TextAttributes,
   type InputRenderable,
   type MouseEvent,
   type PasteEvent,
@@ -70,6 +71,7 @@ export type Option = {
   label: string
   value: string
   hint?: string
+  description?: string
   section?: string
 }
 
@@ -523,23 +525,101 @@ function blocksFromDetail(detail: DetailLike): Block[] {
 }
 
 const COMMANDS: Option[] = [
-  { label: "Switch session", value: "/resume", hint: "ctrl+x l", section: "Suggested" },
-  { label: "New session", value: "/new", hint: "ctrl+x n", section: "Suggested" },
-  { label: "Rename session", value: "/rename", hint: "ctrl+x r", section: "Suggested" },
-  { label: "Switch model", value: "/models", hint: "ctrl+x m", section: "Suggested" },
-  { label: "Connect provider", value: "/connect", hint: "", section: "Suggested" },
-  { label: "Open settings", value: "/config", hint: "", section: "Suggested" },
-  { label: "Clear prompt", value: "/clear-prompt", hint: "ctrl+u", section: "Prompt" },
-  { label: "Shell command", value: "/shell", hint: "! in prompt", section: "Prompt" },
-  { label: "Clear conversation", value: "/clear", hint: "", section: "Session" },
-  { label: "Export session", value: "/export", hint: "ctrl+x x", section: "Session" },
-  { label: "Delete session", value: "/delete", hint: "ctrl+x d", section: "Session" },
-  { label: "Project context", value: "/context", hint: "", section: "Session" },
-  { label: "Permissions", value: "/permissions", hint: "", section: "Session" },
-  { label: "List agents", value: "/agents", hint: "ctrl+x a", section: "Models and agents" },
-  { label: "Toggle build / plan", value: "/mode", hint: "tab", section: "Models and agents" },
-  { label: "Switch theme", value: "/themes", hint: "", section: "System" },
-  { label: "Help", value: "/help", hint: "", section: "Help" },
+  {
+    label: "Switch session",
+    value: "/resume",
+    hint: "ctrl+x l",
+    description: "Open and manage sessions",
+    section: "Suggested",
+  },
+  { label: "New session", value: "/new", hint: "ctrl+x n", description: "Start a fresh session", section: "Suggested" },
+  {
+    label: "Rename session",
+    value: "/rename",
+    hint: "ctrl+x r",
+    description: "Rename the current session",
+    section: "Suggested",
+  },
+  {
+    label: "Switch model",
+    value: "/models",
+    hint: "ctrl+x m",
+    description: "Choose a model for this session",
+    section: "Suggested",
+  },
+  { label: "Switch theme", value: "/themes", hint: "", description: "Preview and apply a theme", section: "Suggested" },
+  {
+    label: "Connect provider",
+    value: "/connect",
+    hint: "",
+    description: "Add provider credentials or endpoint",
+    section: "Providers",
+  },
+  { label: "Open settings", value: "/config", hint: "", description: "View current configuration", section: "System" },
+  {
+    label: "Clear prompt",
+    value: "/clear-prompt",
+    hint: "ctrl+u",
+    description: "Clear the current prompt input",
+    section: "Prompt",
+  },
+  {
+    label: "Shell command",
+    value: "/shell",
+    hint: "! in prompt",
+    description: "Run a shell command",
+    section: "Prompt",
+  },
+  {
+    label: "Clear conversation",
+    value: "/clear",
+    hint: "",
+    description: "Clear messages in this session",
+    section: "Session",
+  },
+  {
+    label: "Export session",
+    value: "/export",
+    hint: "ctrl+x x",
+    description: "Export session to markdown",
+    section: "Session",
+  },
+  {
+    label: "Delete session",
+    value: "/delete",
+    hint: "ctrl+x d",
+    description: "Delete the current session",
+    section: "Session",
+  },
+  {
+    label: "Project context",
+    value: "/context",
+    hint: "",
+    description: "Show project context and status",
+    section: "Session",
+  },
+  {
+    label: "Permissions",
+    value: "/permissions",
+    hint: "",
+    description: "Review permission settings",
+    section: "Session",
+  },
+  {
+    label: "List agents",
+    value: "/agents",
+    hint: "ctrl+x a",
+    description: "Switch or inspect agents",
+    section: "Agents",
+  },
+  {
+    label: "Toggle build / plan",
+    value: "/mode",
+    hint: "tab",
+    description: "Toggle between build and plan mode",
+    section: "Agents",
+  },
+  { label: "Help", value: "/help", hint: "", description: "Show commands and keybindings", section: "System" },
 ]
 
 const HELP_TEXT = `Commands
@@ -559,7 +639,6 @@ Keybindings
   ctrl+x m/a/n/l/r/x/b   Models · agents · new · sessions · rename · export · panel
   ctrl+x d               Permanently delete current session
   ctrl+d                 Delete selected session in /Switch session
-  ctrl+a then ctrl+d     Select all and delete all project sessions
   ctrl+x p/[ /]          Previous / next session
   ctrl+u         Clear prompt
   ctrl+c         Exit`
@@ -600,7 +679,6 @@ export function App(props: AppProps) {
   const [leaderArmed, setLeaderArmed] = createSignal(false)
   const [sidebarVisible, setSidebarVisible] = createSignal(true)
   const [sessionScopeAll, setSessionScopeAll] = createSignal(false)
-  const [switcherSelectAll, setSwitcherSelectAll] = createSignal(false)
   const [pendingDeleteSessionId, setPendingDeleteSessionId] = createSignal<string | undefined>()
   const [sessionsCache, setSessionsCache] = createSignal<Session[]>(props.initial?.sessions ?? [])
   const [openSessionIds, setOpenSessionIds] = createSignal<string[]>(
@@ -608,12 +686,7 @@ export function App(props: AppProps) {
   )
 
   let tabsInitialized = Boolean(props.initial?.openSessionIds ?? props.initial?.sessions)
-  let selectedSessionIds: string[] = []
-  const clearSwitcherSelection = () => {
-    selectedSessionIds = []
-    setSwitcherSelectAll(false)
-    setPendingDeleteSessionId(undefined)
-  }
+  const clearPendingDelete = () => setPendingDeleteSessionId(undefined)
   let promptRef: TextareaRenderable | undefined
   let lastPasteAt = 0
   let overlayInputRef: InputRenderable | undefined
@@ -662,13 +735,15 @@ export function App(props: AppProps) {
     const matched = !query
       ? source
       : source.filter((option) =>
-          `${option.label} ${option.hint ?? ""} ${option.value} ${option.section ?? ""}`.toLowerCase().includes(query),
+          `${option.label} ${option.hint ?? ""} ${option.value} ${option.section ?? ""} ${option.description ?? ""}`
+            .toLowerCase()
+            .includes(query),
         )
     return matched
   })
   const visibleOptionWindow = createMemo(() => {
     const all = filteredOptions()
-    const maxVisible = 12
+    const maxVisible = overlay()?.kind === "commands" ? 8 : 12
     if (all.length <= maxVisible) return { items: all, start: 0 }
     const selected = Math.max(0, Math.min(overlayIndex(), all.length - 1))
     let start = Math.max(0, selected - Math.floor(maxVisible / 2))
@@ -858,7 +933,7 @@ export function App(props: AppProps) {
     setOptions([])
     setOverlayQuery("")
     setOverlayIndex(0)
-    clearSwitcherSelection()
+    clearPendingDelete()
     focusPrompt()
   }
 
@@ -879,7 +954,7 @@ export function App(props: AppProps) {
     setOptions(nextOptions)
     setOverlayQuery(query)
     setOverlayIndex(0)
-    if (next.kind !== "resume") clearSwitcherSelection()
+    if (next.kind !== "resume") clearPendingDelete()
     if (
       next.kind === "input" ||
       next.kind === "connect" ||
@@ -1098,7 +1173,7 @@ export function App(props: AppProps) {
 
   const openResume = async (all = sessionScopeAll(), selectIndex?: number) => {
     setSessionScopeAll(all)
-    clearSwitcherSelection()
+    clearPendingDelete()
     openOverlay({ kind: "resume" }, [{ label: "Loading sessions…", value: "", section: "Sessions" }])
     try {
       const sessions = await props.client.listSessions(all ? { all: true } : { projectPath: props.projectPath })
@@ -1274,44 +1349,6 @@ export function App(props: AppProps) {
       return
     }
     await openResume(sessionScopeAll(), selectedIndex)
-  }
-
-  const deleteAllProjectSessions = async (ids: string[]) => {
-    const targetIds = Array.from(new Set(ids.filter(Boolean)))
-    if (targetIds.length === 0 || sessionScopeAll()) return
-    closeOverlay()
-    tabsInitialized = true
-    setOpenSessionIds((current) => current.filter((id) => !targetIds.includes(id)))
-    setStatus(`Deleting ${targetIds.length} project sessions…`)
-    let deleted = 0
-    let failed = 0
-    for (const id of targetIds) {
-      try {
-        const ok = await props.client.deleteSession(id)
-        if (ok) deleted++
-        else failed++
-      } catch {
-        failed++
-      }
-    }
-    try {
-      const remaining = await props.client.listSessions({ projectPath: props.projectPath })
-      setSessionsCache(remaining)
-      const created = await props.client.createSession({ projectPath: props.projectPath })
-      setOpenSessionIds([created.id])
-      resetSessionView(created)
-      setSessionsCache((current) => (current.some((item) => item.id === created.id) ? current : [created, ...current]))
-      setStatus(
-        failed > 0
-          ? `Deleted ${deleted} sessions · ${failed} failed · new session ready`
-          : `Deleted ${deleted} project sessions · new session ready`,
-      )
-    } catch (error) {
-      systemBlock(
-        `Unable to create a fresh session: ${error instanceof Error ? error.message : String(error)}`,
-        "error",
-      )
-    }
   }
 
   const connectProvider = async (input: string) => {
@@ -1645,31 +1682,8 @@ export function App(props: AppProps) {
 
   const handleSwitcherKey = (key: { name: string; ctrl: boolean; preventDefault: () => void }) => {
     if (overlay()?.kind !== "resume") return false
-    if (key.ctrl && key.name === "a") {
-      key.preventDefault()
-      setPendingDeleteSessionId(undefined)
-      if (sessionScopeAll()) {
-        setStatus("Select all is available in Sessions for project")
-        return true
-      }
-      selectedSessionIds = selectableOptions().map((option) => option.value)
-      if (selectedSessionIds.length === 0) {
-        setStatus("No project sessions to select")
-        return true
-      }
-      setOverlayIndex(0)
-      setSwitcherSelectAll(true)
-      setStatus(`All ${selectedSessionIds.length} project sessions selected · ctrl+d delete all`)
-      return true
-    }
     if (key.ctrl && key.name === "d") {
       key.preventDefault()
-      if (switcherSelectAll() && selectedSessionIds.length > 0 && !sessionScopeAll()) {
-        const ids = selectedSessionIds
-        clearSwitcherSelection()
-        void deleteAllProjectSessions(ids)
-        return true
-      }
       const option = filteredOptions()[overlayIndex()]
       if (!option?.value) return true
       if (pendingDeleteSessionId() === option.value) {
@@ -1689,9 +1703,9 @@ export function App(props: AppProps) {
       openRenameOverlay(option.value, option.label)
       return true
     }
-    if (key.name === "escape" && (switcherSelectAll() || pendingDeleteSessionId())) {
+    if (key.name === "escape" && pendingDeleteSessionId()) {
       key.preventDefault()
-      clearSwitcherSelection()
+      clearPendingDelete()
       setStatus("Selection cleared")
       return true
     }
@@ -2082,10 +2096,15 @@ export function App(props: AppProps) {
     if (current.kind === "permission") return 16
     if (current.kind === "connect" || current.kind === "input") return 12
     if (current.kind === "confirm") return 11
-    const visible = Math.min(filteredOptions().length, 12)
+    const window = visibleOptionWindow()
+    const visibleRows = window.items.reduce(
+      (n, option) => n + (current.kind === "commands" && option.description ? 2 : 1),
+      0,
+    )
     const sections = optionSections().length
-    if (current.kind === "resume") return Math.max(12, Math.min(24, 10 + visible + sections))
-    return Math.max(10, Math.min(24, 8 + visible + sections))
+    if (current.kind === "commands") return Math.max(14, Math.min(30, 8 + visibleRows + sections))
+    if (current.kind === "resume") return Math.max(12, Math.min(24, 10 + visibleRows + sections))
+    return Math.max(10, Math.min(24, 8 + visibleRows + sections))
   }
 
   const overlayTitle = () => {
@@ -2613,17 +2632,17 @@ export function App(props: AppProps) {
                         backgroundColor={theme.surface}
                         onInput={(value) => {
                           setOverlayQuery(value)
-                          if (current.kind === "resume" || current.kind === "themes") clearSwitcherSelection()
+                          if (current.kind === "resume" || current.kind === "themes") clearPendingDelete()
                           if (current.kind === "themes") setOverlayIndex(0)
                         }}
                         onChange={(value) => {
                           setOverlayQuery(value)
-                          if (current.kind === "resume" || current.kind === "themes") clearSwitcherSelection()
+                          if (current.kind === "resume" || current.kind === "themes") clearPendingDelete()
                           if (current.kind === "themes") setOverlayIndex(0)
                         }}
                         onContentChange={(value) => {
                           setOverlayQuery(typeof value === "string" ? value : (overlayInputRef?.plainText ?? ""))
-                          if (current.kind === "resume" || current.kind === "themes") clearSwitcherSelection()
+                          if (current.kind === "resume" || current.kind === "themes") clearPendingDelete()
                           if (current.kind === "themes") setOverlayIndex(0)
                         }}
                         onSubmit={() => selectCurrentOption()}
@@ -2631,23 +2650,18 @@ export function App(props: AppProps) {
                           if (handleSwitcherKey(key)) return
                           if (key.name === "escape") {
                             key.preventDefault()
-                            if (current.kind === "resume" && switcherSelectAll()) {
-                              clearSwitcherSelection()
-                              setStatus("Selection cleared")
-                              return
-                            }
                             closeOverlay()
                             return
                           }
                           if (key.name === "down") {
                             key.preventDefault()
-                            clearSwitcherSelection()
+                            clearPendingDelete()
                             setOverlayIndex((index) => (index + 1) % Math.max(filteredOptions().length, 1))
                             return
                           }
                           if (key.name === "up") {
                             key.preventDefault()
-                            clearSwitcherSelection()
+                            clearPendingDelete()
                             setOverlayIndex(
                               (index) =>
                                 (index - 1 + Math.max(filteredOptions().length, 1)) %
@@ -2663,18 +2677,6 @@ export function App(props: AppProps) {
                     {(value) => <text fg={theme.textMuted}>{value}</text>}
                   </For>
 
-                  <For
-                    each={one(
-                      current.kind === "resume" && switcherSelectAll() && !sessionScopeAll() ? true : undefined,
-                    )}
-                  >
-                    {() => (
-                      <text fg={theme.success}>
-                        {`All ${selectableOptions().length} project sessions selected · ctrl+d delete all`}
-                      </text>
-                    )}
-                  </For>
-
                   <For each={optionSections()}>
                     {(section) => (
                       <box flexDirection="column" gap={0}>
@@ -2683,38 +2685,41 @@ export function App(props: AppProps) {
                           {(option) => {
                             const index = () => filteredOptions().findIndex((item) => item === option)
                             const selected = () => index() === overlayIndex()
-                            const marked = () => current.kind === "resume" && switcherSelectAll() && !sessionScopeAll()
                             const pending = () => current.kind === "resume" && pendingDeleteSessionId() === option.value
                             const isCurrentTheme = () =>
                               current.kind === "themes" && option.value === currentThemeName()
-                            const marker = () =>
-                              pending() ? " " : marked() ? "✓" : isCurrentTheme() ? "●" : selected() ? "›" : " "
+                            const isCommand = () => current.kind === "commands"
+                            const marker = () => (pending() ? " " : isCurrentTheme() ? "●" : selected() ? "›" : " ")
                             const label = () => (pending() ? "Press ctrl+d again to confirm" : option.label)
-                            const hint = () => (pending() ? "" : option.hint ? `  ${option.hint}` : "")
+                            const hint = () => (pending() ? "" : option.hint ? option.hint : "")
+                            const desc = () => (pending() ? "" : (option.description ?? ""))
                             return (
                               <box
-                                height={1}
+                                height={isCommand() && desc() ? 2 : 1}
                                 backgroundColor={
-                                  pending()
-                                    ? theme.error
-                                    : selected() || marked()
-                                      ? theme.focusBackground
-                                      : theme.surfaceRaised
+                                  pending() ? theme.error : selected() ? theme.focusBackground : theme.surfaceRaised
                                 }
+                                flexDirection="column"
+                                justifyContent={isCommand() && desc() ? "center" : "flex-start"}
                               >
-                                <text
-                                  fg={
-                                    pending()
-                                      ? theme.inverseText
-                                      : marked()
-                                        ? theme.success
-                                        : selected()
-                                          ? theme.focusText
-                                          : theme.textMuted
-                                  }
-                                >
-                                  {`  ${marker()} ${label()}${hint()}`}
-                                </text>
+                                <box flexDirection="row" justifyContent="space-between" paddingRight={1}>
+                                  <text
+                                    fg={pending() ? theme.inverseText : selected() ? theme.focusText : theme.text}
+                                    attributes={selected() && !pending() ? TextAttributes.BOLD : undefined}
+                                  >
+                                    {`  ${marker()} ${label()}`}
+                                  </text>
+                                  <For each={one(hint() ? hint() : undefined)}>
+                                    {(value) => (
+                                      <text fg={pending() ? theme.inverseText : theme.textFaint}>{value}</text>
+                                    )}
+                                  </For>
+                                </box>
+                                <For each={one(isCommand() && desc() ? desc() : undefined)}>
+                                  {(value) => (
+                                    <text fg={selected() ? theme.textMuted : theme.textFaint}>{`    ${value}`}</text>
+                                  )}
+                                </For>
                               </box>
                             )
                           }}
@@ -2735,24 +2740,65 @@ export function App(props: AppProps) {
 
                   <For each={one(current.kind === "resume" ? true : undefined)}>
                     {() => (
-                      <text fg={theme.textFaint}>
-                        {switcherSelectAll() && !sessionScopeAll()
-                          ? `delete ctrl+d  ·  esc clear`
-                          : pendingDeleteSessionId()
-                            ? `delete ctrl+d  ·  rename ctrl+r  ·  esc cancel`
-                            : sessionScopeAll()
-                              ? "open enter  ·  delete ctrl+d  ·  rename ctrl+r  ·  esc close"
-                              : "open enter  ·  delete ctrl+d  ·  rename ctrl+r  ·  ctrl+a select all  ·  esc close"}
-                      </text>
+                      <box flexDirection="row" gap={0}>
+                        <text fg={theme.textMuted} attributes={TextAttributes.BOLD}>
+                          open
+                        </text>
+                        <text fg={theme.textFaint}> enter · </text>
+                        <text fg={theme.textMuted} attributes={TextAttributes.BOLD}>
+                          delete
+                        </text>
+                        <text fg={theme.textFaint}> ctrl+d · </text>
+                        <text fg={theme.textMuted} attributes={TextAttributes.BOLD}>
+                          rename
+                        </text>
+                        <text fg={theme.textFaint}> ctrl+r · </text>
+                        <text fg={theme.textMuted} attributes={TextAttributes.BOLD}>
+                          esc
+                        </text>
+                        <text fg={theme.textFaint}>{pendingDeleteSessionId() ? " cancel" : " close"}</text>
+                      </box>
                     )}
                   </For>
 
                   <For each={one(current.kind === "input" ? true : undefined)}>
-                    {() => <text fg={theme.textFaint}>enter rename · esc cancel</text>}
+                    {() => (
+                      <box flexDirection="row" gap={0}>
+                        <text fg={theme.textFaint}>enter </text>
+                        <text fg={theme.textMuted} attributes={TextAttributes.BOLD}>
+                          rename
+                        </text>
+                        <text fg={theme.textFaint}> · </text>
+                        <text fg={theme.textMuted} attributes={TextAttributes.BOLD}>
+                          esc
+                        </text>
+                        <text fg={theme.textFaint}> cancel</text>
+                      </box>
+                    )}
                   </For>
 
                   <For each={one(current.kind === "themes" ? true : undefined)}>
-                    {() => <text fg={theme.textFaint}>enter select · esc cancel</text>}
+                    {() => (
+                      <box flexDirection="row" gap={0}>
+                        <text fg={theme.textFaint}>enter select · </text>
+                        <text fg={theme.textMuted} attributes={TextAttributes.BOLD}>
+                          esc
+                        </text>
+                        <text fg={theme.textFaint}> cancel</text>
+                      </box>
+                    )}
+                  </For>
+
+                  <For each={one(current.kind === "commands" ? true : undefined)}>
+                    {() => (
+                      <box flexDirection="row" gap={0}>
+                        <text fg={theme.textFaint}>enter run · </text>
+                        <text fg={theme.textMuted} attributes={TextAttributes.BOLD}>
+                          esc
+                        </text>
+                        <text fg={theme.textFaint}> close</text>
+                      </box>
+                    )}
                   </For>
                 </box>
               )}

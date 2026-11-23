@@ -645,7 +645,6 @@ describe("App render smoke", () => {
     )
     try {
       const frame = setup.captureCharFrame()
-      expect(frame).toContain("ctrl+a select all")
       expect(frame).toContain("delete ctrl+d")
       setup.mockInput.pressArrow("down")
       await Bun.sleep(20)
@@ -688,104 +687,6 @@ describe("App render smoke", () => {
       expect(frame).toContain("Commands")
       expect(frame).toContain("Rename session")
       expect(frame).toContain("ctrl+x r")
-    } finally {
-      await setup.dispose()
-    }
-  }, 30_000)
-
-  test("selects all project sessions and deletes them with ctrl+a then ctrl+d", async () => {
-    const deletedIds: string[] = []
-    let created = 0
-    const deleteAllClient: TuiClient = {
-      ...client,
-      listSessions: async () => (deletedIds.length >= 2 ? [] : [session, secondSession]),
-      deleteSession: async (id) => {
-        deletedIds.push(id)
-        return { ok: true }
-      },
-      createSession: async () => {
-        created++
-        return { ...session, id: "session-fresh", title: "Fresh session", createdAt: 3, updatedAt: 3 }
-      },
-    }
-    const seed = [{ id: "user-seed", kind: "user" as const, title: "You", text: "hello" }]
-    const setup = await renderSetup(
-      {
-        status: "Ready",
-        blocks: seed,
-        overlay: { kind: "resume" },
-        options: [
-          { label: session.title, value: session.id, section: "This project" },
-          { label: secondSession.title, value: secondSession.id, section: "This project" },
-        ],
-      },
-      150,
-      42,
-      deleteAllClient,
-    )
-    try {
-      setup.mockInput.pressKey("a", { ctrl: true })
-      await Bun.sleep(20)
-      await setup.flush()
-      setup.mockInput.pressKey("d", { ctrl: true })
-      await Bun.sleep(50)
-      await setup.flush()
-      expect(deletedIds.sort()).toEqual([session.id, secondSession.id].sort())
-      expect(created).toBe(1)
-    } finally {
-      await setup.dispose()
-    }
-  }, 30_000)
-
-  test("select-all deletes all project sessions in scope", async () => {
-    const allSessions: Session[] = Array.from({ length: 15 }, (_, index) => ({
-      ...session,
-      id: `session-visible-${index}`,
-      title: `Visible session ${index}`,
-      createdAt: index + 10,
-      updatedAt: index + 10,
-    }))
-    const visibleIds = allSessions.map((item) => item.id)
-    const deletedIds: string[] = []
-    const visibleOnlyClient: TuiClient = {
-      ...client,
-      listSessions: async () => (deletedIds.length >= visibleIds.length ? [] : allSessions),
-      deleteSession: async (id) => {
-        deletedIds.push(id)
-        return { ok: true }
-      },
-      createSession: async () => ({
-        ...session,
-        id: "session-fresh",
-        title: "Fresh session",
-        createdAt: 99,
-        updatedAt: 99,
-      }),
-    }
-    const setup = await renderSetup(
-      {
-        status: "Ready",
-        overlay: { kind: "resume" },
-        options: allSessions.map((item) => ({
-          label: item.title,
-          value: item.id,
-          section: "This project",
-        })),
-      },
-      150,
-      42,
-      visibleOnlyClient,
-    )
-    try {
-      const before = setup.captureCharFrame()
-      expect(before).not.toContain("ctrl+o")
-      setup.mockInput.pressKey("a", { ctrl: true })
-      await Bun.sleep(20)
-      await setup.flush()
-      setup.mockInput.pressKey("d", { ctrl: true })
-      await Bun.sleep(50)
-      await setup.flush()
-      expect(deletedIds.sort()).toEqual(visibleIds.sort())
     } finally {
       await setup.dispose()
     }
