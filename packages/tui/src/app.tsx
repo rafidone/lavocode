@@ -2741,19 +2741,23 @@ export function App(props: AppProps) {
                   <For each={one(current.kind === "resume" ? true : undefined)}>
                     {() => (
                       <box flexDirection="row" gap={0}>
-                        <text fg={theme.textMuted} attributes={TextAttributes.BOLD}>
+                        <text fg="#ffffff" attributes={TextAttributes.BOLD}>
                           open
                         </text>
-                        <text fg={theme.textFaint}> enter · </text>
-                        <text fg={theme.textMuted} attributes={TextAttributes.BOLD}>
+                        <text fg={theme.textFaint}> </text>
+                        <text fg="#ffffff" attributes={TextAttributes.BOLD}>
+                          enter
+                        </text>
+                        <text fg={theme.textFaint}> · </text>
+                        <text fg="#ffffff" attributes={TextAttributes.BOLD}>
                           delete
                         </text>
                         <text fg={theme.textFaint}> ctrl+d · </text>
-                        <text fg={theme.textMuted} attributes={TextAttributes.BOLD}>
+                        <text fg="#ffffff" attributes={TextAttributes.BOLD}>
                           rename
                         </text>
                         <text fg={theme.textFaint}> ctrl+r · </text>
-                        <text fg={theme.textMuted} attributes={TextAttributes.BOLD}>
+                        <text fg="#ffffff" attributes={TextAttributes.BOLD}>
                           esc
                         </text>
                         <text fg={theme.textFaint}>{pendingDeleteSessionId() ? " cancel" : " close"}</text>
@@ -2764,12 +2768,15 @@ export function App(props: AppProps) {
                   <For each={one(current.kind === "input" ? true : undefined)}>
                     {() => (
                       <box flexDirection="row" gap={0}>
-                        <text fg={theme.textFaint}>enter </text>
-                        <text fg={theme.textMuted} attributes={TextAttributes.BOLD}>
+                        <text fg="#ffffff" attributes={TextAttributes.BOLD}>
+                          enter
+                        </text>
+                        <text fg={theme.textFaint}> </text>
+                        <text fg="#ffffff" attributes={TextAttributes.BOLD}>
                           rename
                         </text>
                         <text fg={theme.textFaint}> · </text>
-                        <text fg={theme.textMuted} attributes={TextAttributes.BOLD}>
+                        <text fg="#ffffff" attributes={TextAttributes.BOLD}>
                           esc
                         </text>
                         <text fg={theme.textFaint}> cancel</text>
@@ -2780,8 +2787,11 @@ export function App(props: AppProps) {
                   <For each={one(current.kind === "themes" ? true : undefined)}>
                     {() => (
                       <box flexDirection="row" gap={0}>
-                        <text fg={theme.textFaint}>enter select · </text>
-                        <text fg={theme.textMuted} attributes={TextAttributes.BOLD}>
+                        <text fg="#ffffff" attributes={TextAttributes.BOLD}>
+                          enter
+                        </text>
+                        <text fg={theme.textFaint}> select · </text>
+                        <text fg="#ffffff" attributes={TextAttributes.BOLD}>
                           esc
                         </text>
                         <text fg={theme.textFaint}> cancel</text>
@@ -2792,8 +2802,11 @@ export function App(props: AppProps) {
                   <For each={one(current.kind === "commands" ? true : undefined)}>
                     {() => (
                       <box flexDirection="row" gap={0}>
-                        <text fg={theme.textFaint}>enter run · </text>
-                        <text fg={theme.textMuted} attributes={TextAttributes.BOLD}>
+                        <text fg="#ffffff" attributes={TextAttributes.BOLD}>
+                          enter
+                        </text>
+                        <text fg={theme.textFaint}> run · </text>
+                        <text fg="#ffffff" attributes={TextAttributes.BOLD}>
                           esc
                         </text>
                         <text fg={theme.textFaint}> close</text>
