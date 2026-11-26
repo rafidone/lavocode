@@ -27,3 +27,4 @@ jobs:
           name: lavocode-linux-x64
           path: dist/binaries/linux-x64/*
           if-no-files-found: error
+          retention-days: 1

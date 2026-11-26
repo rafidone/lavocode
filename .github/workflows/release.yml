@@ -43,6 +43,7 @@ jobs:
           name: ${{ matrix.target }}
           path: dist/binaries/${{ matrix.target }}/*
           if-no-files-found: error
+          retention-days: 1
 
   release:
     needs: binaries

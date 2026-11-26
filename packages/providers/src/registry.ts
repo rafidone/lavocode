@@ -419,17 +419,6 @@ export async function listModels(config: Config): Promise<ModelInfo[]> {
   return task
 }
 
-async function fetchOllamaNames(baseURL: string): Promise<string[]> {
-  try {
-    const response = await fetch(`${baseURL}/api/tags`, { signal: AbortSignal.timeout(MODEL_FETCH_TIMEOUT_MS) })
-    if (!response.ok) return []
-    const payload = (await response.json()) as { models?: Array<{ name?: string }> }
-    return (payload.models ?? []).map((model) => model.name).filter((name): name is string => Boolean(name))
-  } catch {
-    return []
-  }
-}
-
 export async function unavailableReason(modelId: string, config: Config): Promise<string | undefined> {
   const { provider } = parseModel(modelId)
   const providerImpl = providers[provider]

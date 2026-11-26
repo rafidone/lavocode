@@ -33,7 +33,7 @@ function toMessages(input: StreamInput): unknown[] {
 }
 
 export async function* openAICompatible(ctx: ProviderContext): AsyncGenerator<StreamChunk> {
-  const headers: Record<string, string> = { "content-type": "application/json", ...(ctx.headers ?? {}) }
+  const headers: Record<string, string> = { "content-type": "application/json", ...ctx.headers }
   if (ctx.apiKey && !headers.authorization) headers.authorization = `Bearer ${ctx.apiKey}`
   const response = await fetch(`${ctx.baseURL.replace(/\/$/, "")}/chat/completions`, {
     method: "POST",

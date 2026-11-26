@@ -338,7 +338,6 @@ export class SessionStore {
       return { ok: false, before, after: before, summary: "Session is already compact" }
     }
 
-    const keptIds = new Set(keptMessages.map((message) => message.id))
     const oldIds = oldMessages.map((message) => message.id)
     const oldIdSet = new Set(oldIds)
     const partsByMessage = new Map<string, Part[]>()

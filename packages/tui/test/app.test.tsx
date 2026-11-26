@@ -792,14 +792,10 @@ describe("App render smoke", () => {
   }, 30_000)
 
   test("themes overlay lists all themes and allows selecting", async () => {
-    let saved: string | undefined
     const themeClient: TuiClient = {
       ...client,
       getConfig: async () => ({ ...(await client.getConfig()), theme: "lavocode-mono" }) as any,
-      putConfig: async (config: any) => {
-        saved = config.theme
-        return config
-      },
+      putConfig: async (config: any) => config,
     }
     const setup = await renderSetup(
       {

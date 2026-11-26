@@ -774,7 +774,6 @@ export function App(props: AppProps) {
     start = Math.min(start, Math.max(0, all.length - maxVisible))
     return { items: all.slice(start, start + maxVisible), start }
   })
-  const selectableOptions = createMemo(() => filteredOptions().filter((option) => Boolean(option.value)))
   const optionSections = createMemo(() => {
     const sections: Array<{ name: string; options: Option[] }> = []
     for (const option of visibleOptionWindow().items) {
@@ -1134,13 +1133,6 @@ export function App(props: AppProps) {
     openOverlay({ kind: "themes", initial }, opts)
     const index = opts.findIndex((option) => option.value === initial)
     if (index >= 0) setOverlayIndex(index)
-  }
-
-  const previewThemeOption = () => {
-    const current = overlay()
-    if (current?.kind !== "themes") return
-    const option = filteredOptions()[overlayIndex()]
-    if (option?.value) setActiveTheme(option.value)
   }
 
   const confirmThemeSelection = async () => {
