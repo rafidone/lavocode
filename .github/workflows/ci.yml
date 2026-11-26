@@ -21,10 +21,3 @@ jobs:
         run: bun run check
       - name: Build standalone binaries for this platform
         run: bun run binaries
-      - name: Upload binary artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: lavocode-linux-x64
-          path: dist/binaries/linux-x64/*
-          if-no-files-found: error
-          retention-days: 1
