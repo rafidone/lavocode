@@ -104,6 +104,7 @@ export type TuiClient = {
   setMode(id: string, input: Parameters<LavocodeClient["setMode"]>[1]): Promise<Session>
   setModel(id: string, input: Parameters<LavocodeClient["setModel"]>[1]): Promise<Session>
   clearSession(id: string): Promise<{ ok: boolean }>
+  compactSession(id: string): Promise<Awaited<ReturnType<LavocodeClient["compactSession"]>>>
   exportSession(id: string): Promise<{ markdown: string }>
   permissions(input?: Parameters<LavocodeClient["permissions"]>[0]): Promise<{ text: string }>
   files(input: Parameters<LavocodeClient["files"]>[0]): Promise<string[]>
@@ -591,6 +592,13 @@ const COMMANDS: Option[] = [
     section: "Session",
   },
   {
+    label: "Compact session",
+    value: "/compact",
+    hint: "",
+    description: "Compact conversation history into a summary",
+    section: "Session",
+  },
+  {
     label: "Export session",
     value: "/export",
     hint: "ctrl+x x",
@@ -637,7 +645,7 @@ const COMMANDS: Option[] = [
 
 const HELP_TEXT = `Commands
   /help /models /connect /agents /new /resume
-  /rename [title] /delete /clear /export /context
+  /rename [title] /delete /clear /compact /export /context
   /permissions /config /themes /shell <cmd> /mode
 
 Keybindings
@@ -1470,6 +1478,37 @@ export function App(props: AppProps) {
     }
   }
 
+  const compactConversation = async () => {
+    closeOverlay()
+    if (isDraft()) {
+      systemBlock("Nothing to compact yet. Send a message first to start a session.", "info")
+      return
+    }
+    if (busy()) {
+      systemBlock("Session is still running. Interrupt it before compacting.", "error")
+      return
+    }
+    if (blocks().filter((block) => block.kind === "user" || block.kind === "assistant").length === 0) {
+      systemBlock("Nothing to compact in an empty session.", "info")
+      return
+    }
+    try {
+      const result = await props.client.compactSession(sessionId())
+      if (!result.ok) {
+        systemBlock(result.summary || "Session is already compact.", "info")
+        return
+      }
+      await reloadSession()
+      systemBlock(
+        `Session compacted: ${result.before} messages -> ${result.after} messages. Earlier context was summarized for future turns.`,
+        "info",
+      )
+      setStatus("Session compacted")
+    } catch (error) {
+      systemBlock(`Compact failed: ${error instanceof Error ? error.message : String(error)}`, "error")
+    }
+  }
+
   const exportConversation = async () => {
     if (isDraft()) {
       openTextOverlay("Markdown export", blocksToMarkdown(blocks()))
@@ -1588,6 +1627,9 @@ export function App(props: AppProps) {
         return
       case "/clear":
         await clearConversation()
+        return
+      case "/compact":
+        await compactConversation()
         return
       case "/resume":
       case "/sessions":

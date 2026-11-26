@@ -312,6 +312,109 @@ export class SessionStore {
     return true
   }
 
+  compactSession(
+    id: string,
+    options: { keepRecent?: number } = {},
+  ): { ok: boolean; before: number; after: number; summary: string } {
+    const session = this.getSession(id)
+    if (!session) return { ok: false, before: 0, after: 0, summary: "Session not found" }
+    const detail = this.detail(id)
+    if (!detail) return { ok: false, before: 0, after: 0, summary: "Session not found" }
+    const messages = detail.messages
+    const before = messages.length
+    if (before === 0) return { ok: false, before: 0, after: 0, summary: "Nothing to compact in an empty session" }
+
+    const keepRecent = Math.max(2, options.keepRecent ?? 4)
+    if (before <= keepRecent) {
+      return { ok: false, before, after: before, summary: "Session is already compact" }
+    }
+
+    let cut = Math.max(0, before - keepRecent)
+    // Avoid splitting assistant tool_call from following tool result messages.
+    while (cut > 0 && cut < before && messages[cut]?.role === "tool") cut -= 1
+    const oldMessages = messages.slice(0, cut)
+    const keptMessages = messages.slice(cut)
+    if (oldMessages.length === 0) {
+      return { ok: false, before, after: before, summary: "Session is already compact" }
+    }
+
+    const keptIds = new Set(keptMessages.map((message) => message.id))
+    const oldIds = oldMessages.map((message) => message.id)
+    const oldIdSet = new Set(oldIds)
+    const partsByMessage = new Map<string, Part[]>()
+    for (const part of detail.parts) {
+      if (!oldIdSet.has(part.messageId)) continue
+      const list = partsByMessage.get(part.messageId) ?? []
+      list.push(part)
+      partsByMessage.set(part.messageId, list)
+    }
+
+    const summaryLines = ["[Compacted session history]", `Compacted ${oldMessages.length} earlier messages.`]
+    for (const message of oldMessages) {
+      for (const part of partsByMessage.get(message.id) ?? []) {
+        if (part.type === "text") {
+          const line = part.text.replace(/\s+/g, " ").trim().slice(0, 160)
+          if (line) summaryLines.push(`- ${message.role}: ${line}`)
+        } else if (part.type === "tool_call") {
+          summaryLines.push(`- assistant tool_call: ${String(part.metadata.name ?? "tool")}`)
+        } else if (part.type === "tool_result") {
+          const line = part.text.replace(/\s+/g, " ").trim().slice(0, 120)
+          if (line) summaryLines.push(`- tool_result: ${line}`)
+        }
+      }
+      if (summaryLines.length >= 48) break
+    }
+    const summary = summaryLines.slice(0, 48).join("\n")
+
+    const now = Date.now()
+    const summaryAt = Math.max(0, (keptMessages[0]?.createdAt ?? now) - 1)
+    const summaryMessageId = newId("msg")
+    const summaryPartId = newId("part")
+    this.db.transaction(() => {
+      for (const messageId of oldIds) {
+        this.db.query("DELETE FROM parts WHERE message_id = ?").run(messageId)
+        this.db.query("DELETE FROM tool_calls WHERE message_id = ?").run(messageId)
+        this.db.query("DELETE FROM messages WHERE id = ?").run(messageId)
+      }
+      this.db
+        .query("INSERT INTO messages (id, session_id, role, parent_id, created_at) VALUES (?, ?, ?, ?, ?)")
+        .run(summaryMessageId, id, "user", null, summaryAt)
+      this.db
+        .query(
+          "INSERT INTO parts (id, message_id, type, text, tool_call_id, metadata, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+        )
+        .run(
+          summaryPartId,
+          summaryMessageId,
+          "text",
+          summary,
+          null,
+          JSON.stringify({ compacted: true, before, kept: keptMessages.length }),
+          summaryAt,
+        )
+      this.db.query("UPDATE sessions SET updated_at = ? WHERE id = ?").run(now, id)
+    })()
+
+    const after = 1 + keptMessages.length
+    this.record({ type: "message.updated", messageId: summaryMessageId, sessionId: id, role: "user" })
+    this.record({
+      type: "part.updated",
+      part: {
+        id: summaryPartId,
+        messageId: summaryMessageId,
+        type: "text",
+        text: summary,
+        toolCallId: null,
+        metadata: { compacted: true, before, kept: keptMessages.length },
+        createdAt: now,
+      },
+    })
+    this.record({ type: "session.compacted", sessionId: id, before, after, summary })
+    const updated = this.getSession(id)
+    if (updated) this.record({ type: "session.updated", session: updated })
+    return { ok: true, before, after, summary }
+  }
+
   permissionGrants(sessionId?: string): string[] {
     const rows = (
       sessionId

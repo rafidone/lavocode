@@ -47,6 +47,10 @@ export class SessionRunner {
     this.permissions.cancelSession(sessionId)
   }
 
+  busy(sessionId: string): boolean {
+    return this.controllers.has(sessionId)
+  }
+
   async run(sessionId: string, input: RunInput, depth = 0): Promise<string> {
     const existing = this.store.getSession(sessionId)
     const root = this.store.projectRoot(sessionId)

@@ -35,6 +35,12 @@ export const ModelInput = z.object({ modelId: z.string() })
 export const ContextInput = z.object({ path: z.string() })
 export const FileSearchInput = z.object({ path: z.string(), query: z.string().optional() })
 export const SessionExport = z.object({ markdown: z.string() })
+export const SessionCompactResult = z.object({
+  ok: z.boolean(),
+  before: z.number(),
+  after: z.number(),
+  summary: z.string(),
+})
 export const SessionListInput = z.object({
   projectPath: z.string().optional(),
   all: z.union([z.boolean(), z.stringbool()]).optional().default(false),
@@ -144,6 +150,12 @@ export const routes = {
     summary: "Clear a conversation",
     response: z.object({ ok: z.boolean() }),
   },
+  sessionCompact: {
+    method: "POST",
+    path: "/session/:id/compact",
+    summary: "Compact a session conversation history",
+    response: SessionCompactResult,
+  },
   sessionExport: {
     method: "GET",
     path: "/session/:id/export",
@@ -228,6 +240,7 @@ export type ModelInput = z.infer<typeof ModelInput>
 export type ContextInput = z.infer<typeof ContextInput>
 export type FileSearchInput = z.infer<typeof FileSearchInput>
 export type SessionExport = z.infer<typeof SessionExport>
+export type SessionCompactResult = z.infer<typeof SessionCompactResult>
 export type SessionListInput = z.infer<typeof SessionListInput>
 export type RenameInput = z.infer<typeof RenameInput>
 export type ShellInput = z.infer<typeof ShellInput>

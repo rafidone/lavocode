@@ -74,6 +74,10 @@ async function clearSession(): Promise<{ ok: boolean }> {
   return { ok: true }
 }
 
+async function compactSession(): Promise<{ ok: boolean; before: number; after: number; summary: string }> {
+  return { ok: true, before: 0, after: 0, summary: "" }
+}
+
 async function exportSession(): Promise<{ markdown: string }> {
   return { markdown: "# Export\n\nTest" }
 }
@@ -134,6 +138,7 @@ const client: TuiClient = {
   setMode,
   setModel,
   clearSession,
+  compactSession,
   exportSession,
   permissions,
   files,

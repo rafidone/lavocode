@@ -317,9 +317,6 @@
                   "prompt": {
                     "type": "object",
                     "properties": {
-                      "sessionId": {
-                        "type": "string"
-                      },
                       "projectPath": {
                         "type": "string"
                       },
@@ -344,7 +341,6 @@
                       }
                     },
                     "required": [
-                      "projectPath",
                       "text"
                     ]
                   }
@@ -1098,6 +1094,44 @@
         }
       }
     },
+    "/session/{id}/compact": {
+      "post": {
+        "operationId": "sessionCompact",
+        "summary": "Compact a session conversation history",
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "ok": {
+                      "type": "boolean"
+                    },
+                    "before": {
+                      "type": "number"
+                    },
+                    "after": {
+                      "type": "number"
+                    },
+                    "summary": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "ok",
+                    "before",
+                    "after",
+                    "summary"
+                  ]
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/session/{id}/export": {
       "get": {
         "operationId": "sessionExport",
@@ -1744,6 +1778,36 @@
                       "required": [
                         "type",
                         "sessionId"
+                      ]
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "type": {
+                          "type": "string",
+                          "enum": [
+                            "session.compacted"
+                          ]
+                        },
+                        "sessionId": {
+                          "type": "string"
+                        },
+                        "before": {
+                          "type": "number"
+                        },
+                        "after": {
+                          "type": "number"
+                        },
+                        "summary": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "type",
+                        "sessionId",
+                        "before",
+                        "after",
+                        "summary"
                       ]
                     },
                     {
