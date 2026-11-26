@@ -357,7 +357,12 @@ export class SessionRunner {
           messages.push({
             role: "tool",
             content: [
-              { type: "tool_result", id: part.toolCallId ?? "", content: part.text, ok: part.metadata.ok === true },
+              {
+                type: "tool_result",
+                id: part.toolCallId ?? "",
+                content: compactToolText(part.text),
+                ok: part.metadata.ok === true,
+              },
             ],
           })
         }
@@ -378,7 +383,7 @@ export class SessionRunner {
       }
       if (content.length > 0) messages.push({ role: message.role === "assistant" ? "assistant" : "user", content })
     }
-    return messages.slice(-80)
+    return compactMessages(messages)
   }
 }
 
@@ -388,4 +393,67 @@ function safeJson(text: string): Record<string, unknown> {
   } catch {
     return {}
   }
+}
+
+const MAX_HISTORY_CHARS = 120_000
+const MAX_TOOL_RESULT_CHARS = 8_000
+const KEEP_RECENT_MESSAGES = 24
+
+function compactToolText(text: string): string {
+  if (text.length <= MAX_TOOL_RESULT_CHARS) return text
+  return `${text.slice(0, MAX_TOOL_RESULT_CHARS)}\n\n[tool result truncated for context compaction]`
+}
+
+function messageChars(message: StreamInput["messages"][number]): number {
+  let total = 0
+  for (const part of message.content) {
+    if (part.type === "text") total += part.text.length
+    else if (part.type === "tool_call") total += part.name.length + JSON.stringify(part.args).length
+    else if (part.type === "tool_result") total += part.content.length
+  }
+  return total
+}
+
+function compactMessages(messages: StreamInput["messages"]): StreamInput["messages"] {
+  const recent = messages.slice(-80)
+  let total = recent.reduce((sum, message) => sum + messageChars(message), 0)
+  if (total <= MAX_HISTORY_CHARS && recent.length <= 80) return recent
+
+  const keepTail = Math.min(KEEP_RECENT_MESSAGES, recent.length)
+  const tail = recent.slice(-keepTail)
+  const head = recent.slice(0, -keepTail)
+  const dropped = head.length
+  if (dropped <= 0) return tail
+
+  const summaryLines: string[] = [
+    "[Compacted earlier conversation context]",
+    `Dropped ${dropped} older messages to fit context window.`,
+  ]
+  for (const message of head) {
+    for (const part of message.content) {
+      if (part.type === "text") {
+        const line = part.text.replace(/\s+/g, " ").trim().slice(0, 160)
+        if (line) summaryLines.push(`- ${message.role}: ${line}`)
+      } else if (part.type === "tool_call") {
+        summaryLines.push(`- assistant tool_call: ${part.name}`)
+      } else if (part.type === "tool_result") {
+        const line = part.content.replace(/\s+/g, " ").trim().slice(0, 120)
+        summaryLines.push(`- tool_result ${part.id}: ${line}`)
+      }
+    }
+    if (summaryLines.length > 40) break
+  }
+
+  const summary: StreamInput["messages"][number] = {
+    role: "user",
+    content: [{ type: "text", text: summaryLines.slice(0, 40).join("\n") }],
+  }
+
+  const compacted = [summary, ...tail]
+  total = compacted.reduce((sum, message) => sum + messageChars(message), 0)
+  while (compacted.length > 2 && total > MAX_HISTORY_CHARS) {
+    const removed = compacted.splice(1, 1)[0]
+    if (removed) total -= messageChars(removed)
+  }
+  return compacted
 }
