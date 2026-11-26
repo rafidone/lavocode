@@ -6,8 +6,9 @@ export async function* anthropic(ctx: ProviderContext): AsyncGenerator<StreamChu
   const headers: Record<string, string> = {
     "content-type": "application/json",
     "anthropic-version": "2023-06-01",
+    ...(ctx.headers ?? {}),
   }
-  if (ctx.apiKey) headers["x-api-key"] = ctx.apiKey
+  if (ctx.apiKey && !headers["x-api-key"] && !headers.authorization) headers["x-api-key"] = ctx.apiKey
   const messages = ctx.input.messages.map((message) => {
     if (message.role === "tool") {
       return {

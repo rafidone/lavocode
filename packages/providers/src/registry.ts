@@ -1,3 +1,7 @@
+import { Database } from "bun:sqlite"
+import { existsSync } from "node:fs"
+import { homedir } from "node:os"
+import { join } from "node:path"
 import type { Config, ModelInfo, ProviderId, StreamChunk, StreamInput } from "@lavocode/schema"
 import { withTimeoutSignal, streamTimeoutMs } from "./abort.js"
 import { anthropic } from "./anthropic.js"
@@ -74,26 +78,147 @@ async function fetchModels(response: Response): Promise<Array<{ id: string; cont
   return payload.data ?? []
 }
 
+type OpenCodeModelMeta = { recommendedApi?: string; baseURL?: string; reasoningField?: string }
+const opencodeMeta = new Map<string, OpenCodeModelMeta>()
+let opencodeCatalogCache: { at: number; models: ModelInfo[] } | undefined
+const OPENCODE_CATALOG_TTL_MS = 60_000
+
+function opencodeDbPath(): string {
+  const xdg = process.env.XDG_DATA_HOME
+  if (xdg) return join(xdg, "opencode", "opencode.db")
+  return join(homedir(), ".local", "share", "opencode", "opencode.db")
+}
+
+function opencodeApiKey(config: Config): string | undefined {
+  return config.providers.opencode?.apiKey || process.env.OPENCODE_API_KEY || undefined
+}
+
+function opencodeHeaders(config: Config, sessionID?: string): Record<string, string> {
+  const key = opencodeApiKey(config)
+  const headers: Record<string, string> = {
+    "User-Agent": "opencode/lavocode",
+    "x-opencode-client": "lavocode",
+  }
+  if (sessionID) {
+    headers["x-opencode-session-id"] = sessionID
+    headers["x-opencode-session"] = sessionID
+    headers["x-opencode-request"] = sessionID
+  }
+  if (key) headers.authorization = `Bearer ${key}`
+  return headers
+}
+
+function loadOpenCodeCatalog(): ModelInfo[] {
+  const now = Date.now()
+  if (opencodeCatalogCache && now - opencodeCatalogCache.at < OPENCODE_CATALOG_TTL_MS) {
+    return opencodeCatalogCache.models
+  }
+  const dbPath = opencodeDbPath()
+  if (!existsSync(dbPath)) {
+    opencodeCatalogCache = { at: now, models: [] }
+    return []
+  }
+  try {
+    const db = new Database(dbPath, { readonly: true })
+    try {
+      const row = db.query("SELECT value FROM kv WHERE key = ?").get("models-dev:v2:catalog") as
+        | { value: string }
+        | undefined
+      if (!row?.value) {
+        opencodeCatalogCache = { at: now, models: [] }
+        return []
+      }
+      const data = JSON.parse(row.value) as { body?: string }
+      const body = typeof data.body === "string" ? JSON.parse(data.body) : data.body
+      const prov = (body as any)?.opencode
+      const models = (prov?.models ?? {}) as Record<string, any>
+      const out: ModelInfo[] = []
+      for (const [id, m] of Object.entries(models)) {
+        if (m?.type !== "chat") continue
+        const rec = m.recommended_api as string | undefined
+        const recApi = rec ? m.api?.[rec] : undefined
+        const baseURL = typeof recApi?.base_url === "string" ? recApi.base_url : undefined
+        const reasoningField = recApi?.compatibility?.reasoning_field as string | undefined
+        opencodeMeta.set(`opencode:${id}`, { recommendedApi: rec, baseURL, reasoningField })
+        const caps = m.capabilities ?? {}
+        const limit = m.limit ?? {}
+        const textCost = m.cost?.text ?? {}
+        const inputPrice = Number(textCost?.input?.price ?? 0)
+        const outputPrice = Number(textCost?.output?.price ?? 0)
+        const free = inputPrice === 0 && outputPrice === 0
+        out.push({
+          id: `opencode:${id}`,
+          provider: "opencode",
+          name: typeof m.name === "string" ? m.name : id,
+          contextWindow: Number(limit.context ?? 128000),
+          tools: Boolean(caps?.tools?.supported ?? true),
+          reasoning: Boolean(caps?.reasoning?.supported ?? false),
+          costTier: free ? "free" : "paid",
+        })
+      }
+      opencodeCatalogCache = { at: now, models: out }
+      return out
+    } finally {
+      db.close()
+    }
+  } catch {
+    opencodeCatalogCache = { at: now, models: [] }
+    return []
+  }
+}
+
 const openAICompatibleProvider = (id: ProviderId, baseURL: (config: Config) => string): Provider => ({
   id,
   async listModels(config) {
-    const apiKey = config.providers[id]?.apiKey
+    const apiKey = config.providers[id]?.apiKey || (id === "opencode" ? opencodeApiKey(config) : undefined)
     if (!apiKey && id !== "lavocode" && id !== "opencode") return []
+    if (id === "opencode") {
+      const local = loadOpenCodeCatalog()
+      const url = `${baseURL(config).replace(/\/$/, "")}/models`
+      const headers = opencodeHeaders(config)
+      try {
+        const response = await fetch(url, { headers, signal: AbortSignal.timeout(MODEL_FETCH_TIMEOUT_MS) })
+        if (!response.ok) return dedupe([...local, ...catalogFor("opencode")])
+        const dynamic = fromOpenAIModels("opencode", await fetchModels(response))
+        // prefer local OpenCode catalog metadata, then static catalog, then dynamic
+        return dedupe([...local, ...catalogFor("opencode"), ...dynamic])
+      } catch {
+        return dedupe([...local, ...catalogFor("opencode")])
+      }
+    }
     const url = `${baseURL(config).replace(/\/$/, "")}/models`
     const headers: Record<string, string> = apiKey ? { authorization: `Bearer ${apiKey}` } : {}
     try {
       const response = await fetch(url, { headers, signal: AbortSignal.timeout(MODEL_FETCH_TIMEOUT_MS) })
       // A reachable gateway without a models endpoint can still serve the known
       // catalog. A gateway that cannot be reached at all must not advertise models.
-      if (!response.ok) return id === "lavocode" || id === "opencode" ? catalogFor(id) : []
+      if (!response.ok) return id === "lavocode" ? catalogFor(id) : []
       const dynamic = fromOpenAIModels(id, await fetchModels(response))
-      if (id !== "lavocode" && id !== "opencode") return dynamic
+      if (id !== "lavocode") return dynamic
       return dedupe([...catalogFor(id), ...dynamic])
     } catch {
-      return id === "opencode" ? catalogFor("opencode") : []
+      return []
     }
   },
   stream(model, input, config, signal) {
+    if (id === "opencode") {
+      const meta = opencodeMeta.get(input.modelId) ?? opencodeMeta.get(`opencode:${model}`)
+      const api = meta?.recommendedApi ?? "chat-completions"
+      const key = opencodeApiKey(config)
+      const base = meta?.baseURL ?? baseURL(config)
+      const ctx = contextFor("opencode", model, input, config, base, key, signal)
+      ctx.headers = opencodeHeaders(config)
+      if (api === "messages") return anthropic(ctx)
+      if (api !== "chat-completions") {
+        return (async function* () {
+          yield {
+            type: "error" as const,
+            message: `OpenCode model ${input.modelId} uses ${api} API, which is not yet supported in Lavocode.`,
+          }
+        })()
+      }
+      return openAICompatible(ctx)
+    }
     return openAICompatible(contextFor(id, model, input, config, baseURL(config), config.providers[id]?.apiKey, signal))
   },
 })

@@ -14,4 +14,5 @@ export type ProviderContext = {
   input: StreamInput
   config: Config
   signal?: AbortSignal
+  headers?: Record<string, string>
 }

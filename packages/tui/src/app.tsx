@@ -2385,6 +2385,7 @@ export function App(props: AppProps) {
               const fromPaste = Date.now() - lastPasteAt < 1000
               if (fromPaste) lastPasteAt = 0
               setPromptText(text)
+              if (status() === "Error" && text.length > 0) setStatus("Ready")
               if (fromPaste) setMentions([])
               else queueMicrotask(() => void refreshMentions(text))
             }}
