@@ -242,16 +242,54 @@ export function getProvider(id: ProviderId): Provider {
   return providers[id]
 }
 
+const modelCache = new Map<string, { at: number; models: ModelInfo[] }>()
+const inflightModels = new Map<string, Promise<ModelInfo[]>>()
+const MODEL_CACHE_TTL_MS = 30_000
+
+function modelCacheKey(config: Config): string {
+  return JSON.stringify({
+    gatewayURL: config.gatewayURL,
+    providers: Object.fromEntries(
+      (Object.keys(providers) as ProviderId[]).map((id) => [
+        id,
+        {
+          enabled: config.providers[id]?.enabled !== false,
+          apiKey: Boolean(config.providers[id]?.apiKey),
+          baseURL: config.providers[id]?.baseURL ?? "",
+        },
+      ]),
+    ),
+  })
+}
+
+export function clearModelCache() {
+  modelCache.clear()
+  inflightModels.clear()
+}
+
 export async function listModels(config: Config): Promise<ModelInfo[]> {
-  const groups = await Promise.all(
-    (Object.keys(providers) as ProviderId[]).map(async (id) => {
-      const setting = config.providers[id]
-      if (setting?.enabled === false) return []
-      if (id !== "lavocode" && id !== "ollama" && !setting?.apiKey) return []
-      return providers[id].listModels(config)
-    }),
-  )
-  return dedupe(groups.flat())
+  const key = modelCacheKey(config)
+  const cached = modelCache.get(key)
+  if (cached && Date.now() - cached.at < MODEL_CACHE_TTL_MS) return cached.models
+  const pending = inflightModels.get(key)
+  if (pending) return pending
+  const task = (async () => {
+    const groups = await Promise.all(
+      (Object.keys(providers) as ProviderId[]).map(async (id) => {
+        const setting = config.providers[id]
+        if (setting?.enabled === false) return []
+        if (id !== "lavocode" && id !== "ollama" && !setting?.apiKey) return []
+        return providers[id].listModels(config)
+      }),
+    )
+    const models = dedupe(groups.flat())
+    modelCache.set(key, { at: Date.now(), models })
+    return models
+  })().finally(() => {
+    inflightModels.delete(key)
+  })
+  inflightModels.set(key, task)
+  return task
 }
 
 async function fetchOllamaNames(baseURL: string): Promise<string[]> {
@@ -280,25 +318,23 @@ export async function unavailableReason(modelId: string, config: Config): Promis
   if (provider === "lavocode") {
     const baseURL = config.gatewayURL.replace(/\/$/, "")
     if (!baseURL) return "Lavocode gateway is not configured. Run /connect lavocode <url>."
-    try {
-      const response = await fetch(`${baseURL}/v1/models`, { signal: AbortSignal.timeout(MODEL_FETCH_TIMEOUT_MS) })
-      if (!response.ok) throw new Error(`HTTP ${response.status}`)
-      return undefined
-    } catch {
-      return `Lavocode gateway at ${baseURL} is unreachable. Run /connect lavocode <url> or choose another provider with /models.`
-    }
+    const models = await listModels(config)
+    if (models.some((item) => item.provider === "lavocode")) return undefined
+    return `Lavocode gateway at ${baseURL} is unreachable. Run /connect lavocode <url> or choose another provider with /models.`
   }
 
   if (provider === "ollama") {
     const baseURL = ollamaBaseURL(config)
+    let installed: string[]
     try {
       const response = await fetch(`${baseURL}/api/tags`, { signal: AbortSignal.timeout(MODEL_FETCH_TIMEOUT_MS) })
       if (!response.ok) throw new Error(`HTTP ${response.status}`)
+      const payload = (await response.json()) as { models?: Array<{ name?: string }> }
+      installed = (payload.models ?? []).map((model) => model.name).filter((name): name is string => Boolean(name))
     } catch {
       return `Ollama is unreachable at ${baseURL}. Start Ollama or run /connect ollama <base-url>.`
     }
     const requested = modelId.startsWith("ollama:") ? modelId.slice("ollama:".length) : modelId
-    const installed = await fetchOllamaNames(baseURL)
     if (!installed.includes(requested) && !installed.includes(`${requested}:latest`)) {
       return `Ollama model "${requested}" is not installed. Run /models to choose an installed model.`
     }

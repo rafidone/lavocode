@@ -13,7 +13,11 @@ import {
   Part,
 } from "@lavocode/schema"
 
-export const CreateSessionInput = z.object({ projectPath: z.string() })
+const CreateSessionInputSchema = z.object({
+  projectPath: z.string(),
+  prompt: PromptInput.omit({ sessionId: true }).partial({ projectPath: true }).optional(),
+})
+export const CreateSessionInput = CreateSessionInputSchema
 export const ModeInput = z.object({ mode: Mode })
 export const AnswerInput = PermissionAnswer.omit({ id: true })
 export const ConnectInput = z.object({
@@ -215,7 +219,7 @@ export const routes = {
   },
 } satisfies Record<string, RouteDefinition>
 
-export type CreateSessionInput = z.infer<typeof CreateSessionInput>
+export type CreateSessionInput = z.infer<typeof CreateSessionInputSchema>
 export type ModeInput = z.infer<typeof ModeInput>
 export type AnswerInput = z.infer<typeof AnswerInput>
 export type ConnectInput = z.infer<typeof ConnectInput>

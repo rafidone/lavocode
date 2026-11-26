@@ -5,6 +5,8 @@ import { AGENTS } from "./agents.js"
 
 const IGNORED = new Set(["node_modules", ".git", "dist", "coverage", ".lavocode", ".DS_Store"])
 const AGENT_NAMES = new Set(Object.keys(AGENTS))
+const contextCache = new Map<string, { at: number; text: string }>()
+const CONTEXT_CACHE_TTL_MS = 30_000
 
 async function readIfExists(path: string): Promise<string | undefined> {
   const file = Bun.file(path)
@@ -14,6 +16,8 @@ async function readIfExists(path: string): Promise<string | undefined> {
 
 export async function projectContext(projectPath: string): Promise<string> {
   const root = resolve(projectPath)
+  const cached = contextCache.get(root)
+  if (cached && Date.now() - cached.at < CONTEXT_CACHE_TTL_MS) return cached.text
   const sections: string[] = []
   let current = root
   while (true) {
@@ -25,7 +29,9 @@ export async function projectContext(projectPath: string): Promise<string> {
   }
   const nested = await walkAgents(root, root, 0)
   sections.push(...nested)
-  return sections.join("\n\n---\n\n")
+  const text = sections.join("\n\n---\n\n")
+  contextCache.set(root, { at: Date.now(), text })
+  return text
 }
 
 async function walkAgents(root: string, dir: string, depth: number): Promise<string[]> {

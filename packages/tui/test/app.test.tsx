@@ -98,7 +98,7 @@ async function context(): Promise<{ text: string }> {
   return { text: "AGENTS.md context" }
 }
 
-async function createSession(): Promise<Session> {
+async function createSession(_input: { projectPath: string; prompt?: unknown }): Promise<Session> {
   return session
 }
 
@@ -417,7 +417,7 @@ describe("App render smoke", () => {
     let createCalls = 0
     const createClient: TuiClient = {
       ...client,
-      createSession: async () => {
+      createSession: async (_input: { projectPath: string; prompt?: unknown }) => {
         createCalls++
         return secondSession
       },
@@ -491,7 +491,7 @@ describe("App render smoke", () => {
         deleteCalls++
         return { ok: true }
       },
-      createSession: async () => {
+      createSession: async (_input: { projectPath: string; prompt?: unknown }) => {
         createCalls++
         return freshSession
       },

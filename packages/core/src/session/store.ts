@@ -424,6 +424,10 @@ export class SessionStore {
     return part
   }
 
+  updatePartText(id: string, text: string): void {
+    this.db.query("UPDATE parts SET text = ? WHERE id = ?").run(text, id)
+  }
+
   updatePartMetadata(id: string, metadata: Record<string, unknown>): Part | undefined {
     const row = this.db.query("SELECT * FROM parts WHERE id = ?").get(id) as PartRow | undefined
     if (!row) return undefined

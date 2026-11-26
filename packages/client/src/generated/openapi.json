@@ -313,6 +313,40 @@
                 "properties": {
                   "projectPath": {
                     "type": "string"
+                  },
+                  "prompt": {
+                    "type": "object",
+                    "properties": {
+                      "sessionId": {
+                        "type": "string"
+                      },
+                      "projectPath": {
+                        "type": "string"
+                      },
+                      "text": {
+                        "type": "string"
+                      },
+                      "agentId": {
+                        "type": "string"
+                      },
+                      "mode": {
+                        "type": "string",
+                        "enum": [
+                          "build",
+                          "plan"
+                        ]
+                      },
+                      "modelId": {
+                        "type": "string"
+                      },
+                      "idempotencyKey": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "projectPath",
+                      "text"
+                    ]
                   }
                 },
                 "required": [

@@ -109,7 +109,7 @@ export type TuiClient = {
   files(input: Parameters<LavocodeClient["files"]>[0]): Promise<string[]>
   getSession(id: string): Promise<DetailLike>
   listSessions(options?: { projectPath?: string; all?: boolean }): Promise<Session[]>
-  createSession(input: { projectPath: string }): Promise<Session>
+  createSession(input: Parameters<LavocodeClient["createSession"]>[0]): Promise<Session>
   renameSession(id: string, input: { title: string }): Promise<Session>
   deleteSession(id: string): Promise<{ ok: boolean }>
   agents(): Promise<AgentOption[]>
@@ -1682,8 +1682,18 @@ export function App(props: AppProps) {
     setBusy(true)
     setStatus("Working")
     try {
-      const targetId = await ensureRealSession()
-      await props.client.prompt(targetId, { text: promptTextValue, agentId: general ? "general" : agentId() })
+      if (isDraft()) {
+        const created = await props.client.createSession({
+          projectPath: props.projectPath,
+          prompt: { text: promptTextValue, agentId: general ? "general" : agentId() },
+        })
+        setSession(created)
+        setIsDraft(false)
+        setOpenSessionIds((current) => [created.id, ...current.filter((id) => id !== created.id)])
+        setSessionsCache((current) => [created, ...current.filter((item) => item.id !== created.id)])
+      } else {
+        await props.client.prompt(sessionId(), { text: promptTextValue, agentId: general ? "general" : agentId() })
+      }
     } catch (error) {
       finishRun("error")
       systemBlock(`Prompt failed: ${error instanceof Error ? error.message : String(error)}`, "error")
@@ -1892,11 +1902,17 @@ export function App(props: AppProps) {
             startedAt: Date.now(),
           })
         }
-        setBlocks((current) =>
-          current.map((block) =>
+        setBlocks((current) => {
+          const last = current[current.length - 1]
+          if (last && last.id === currentAssistantId) {
+            const next = current.slice()
+            next[next.length - 1] = { ...last, text: last.text + event.text }
+            return next
+          }
+          return current.map((block) =>
             block.id === currentAssistantId ? { ...block, text: block.text + event.text } : block,
-          ),
-        )
+          )
+        })
         return
       case "model.stream.finished":
         if (currentAssistantId) updateBlock(currentAssistantId, { status: "done", finishedAt: Date.now() })

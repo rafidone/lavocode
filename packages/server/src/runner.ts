@@ -2,7 +2,7 @@ import type { Config, StreamChunk, StreamInput, ToolCall } from "@lavocode/schem
 import { newId } from "@lavocode/schema"
 import { EventBus, PermissionBroker, type SessionStore } from "@lavocode/core"
 import { executeTool, openAIToolDefinitions, toolDefinitions } from "@lavocode/tools"
-import { listModels, streamModel, unavailableReason } from "@lavocode/providers"
+import { streamModel, unavailableReason } from "@lavocode/providers"
 import { getAgent, modeSystem } from "./agents.js"
 import { expandMentions, projectContext } from "./project.js"
 
@@ -70,15 +70,6 @@ export class SessionRunner {
       if (input.mode && input.mode !== session.mode) this.setMode(sessionId, input.mode)
 
       const modelId = input.modelId ?? session.modelId
-      const unavailable = await unavailableReason(modelId, this.config)
-      if (unavailable) {
-        this.store.updateSession({ ...session, status: "error" })
-        this.events.publish({ type: "session.status", sessionId, status: "error" })
-        this.events.publish({ type: "error.raised", sessionId, message: unavailable })
-        finalStatus = "error"
-        return ""
-      }
-
       const pending = this.store.pending(sessionId).filter((item) => item.type === "prompt")
       if (pending.length === 0) {
         this.store.enqueue(newId("inb"), sessionId, "prompt", input)
@@ -109,21 +100,19 @@ export class SessionRunner {
       this.events.publish({ type: "session.status", sessionId, status: "running" })
 
       const agent = getAgent(input.agentId ?? session.agentId)
-      const context = await projectContext(root)
-      const mentions = await expandMentions(root, prompt)
-      this.events.publish({ type: "context.updated", sessionId, text: context.slice(0, 4000) })
-
-      const models = await listModels(this.config)
-      const selected = models.find((item) => item.id === modelId)
-      const model = selected ?? models[0]
-      if (!model) throw new Error("No models available. Connect a provider or start Ollama.")
-      if (!selected) {
-        this.events.publish({
-          type: "status.updated",
-          sessionId,
-          text: `Using available model ${model.name}`,
-        })
+      const [unavailable, context, mentions] = await Promise.all([
+        unavailableReason(modelId, this.config),
+        projectContext(root),
+        expandMentions(root, prompt),
+      ])
+      if (unavailable) {
+        this.store.updateSession({ ...session, status: "error" })
+        this.events.publish({ type: "session.status", sessionId, status: "error" })
+        this.events.publish({ type: "error.raised", sessionId, message: unavailable })
+        finalStatus = "error"
+        return ""
       }
+      this.events.publish({ type: "context.updated", sessionId, text: context.slice(0, 4000) })
 
       const mode = input.mode ?? session.mode
       const system = [
@@ -140,15 +129,15 @@ export class SessionRunner {
         const current = this.store.getSession(sessionId) ?? session
         const stepMode = input.mode ?? current.mode
         this.events.publish({ type: "status.updated", sessionId, text: "Thinking" })
-        this.events.publish({ type: "model.stream.started", sessionId, modelId: model.id, at: Date.now() })
+        this.events.publish({ type: "model.stream.started", sessionId, modelId, at: Date.now() })
 
         const messages = this.modelMessages(sessionId)
-        const tools = toolDefinitions(stepMode, model.tools)
+        const tools = toolDefinitions(stepMode, true)
         const streamInput: StreamInput = {
-          modelId: model.id,
+          modelId,
           system,
           messages,
-          tools: openAIToolDefinitions(stepMode, model.tools),
+          tools: openAIToolDefinitions(stepMode, true),
           maxTokens: 8192,
         }
         const assistantMessageId = newId("msg")
@@ -174,12 +163,25 @@ export class SessionRunner {
         let reasoningPartId: string | undefined
         let reasoningText = ""
         let stepText = ""
+        let lastPersistAt = 0
+        const flushParts = (force = false) => {
+          const now = Date.now()
+          if (!force && now - lastPersistAt < 150) return
+          if (force) {
+            this.store.updatePart(textPartId, stepText)
+            if (reasoningPartId) this.store.updatePart(reasoningPartId, reasoningText)
+          } else {
+            this.store.updatePartText(textPartId, stepText)
+            if (reasoningPartId) this.store.updatePartText(reasoningPartId, reasoningText)
+          }
+          lastPersistAt = now
+        }
         let finish: (StreamChunk & { type: "finish" }) | undefined
         for await (const chunk of streamModel(streamInput, this.config, controller.signal)) {
           if (controller.signal.aborted) break
           if (chunk.type === "text.delta") {
             stepText += chunk.text
-            this.store.updatePart(textPartId, stepText)
+            flushParts()
             this.events.publish({ type: "model.stream.delta", sessionId, text: chunk.text })
           }
           if (chunk.type === "reasoning.delta") {
@@ -196,7 +198,7 @@ export class SessionRunner {
               })
             }
             reasoningText += chunk.text
-            this.store.updatePart(reasoningPartId, reasoningText)
+            flushParts()
             this.events.publish({ type: "reasoning.delta", sessionId, text: chunk.text })
           }
           if (chunk.type === "tool_call.start") {
@@ -225,6 +227,7 @@ export class SessionRunner {
           if (chunk.type === "error") throw new Error(chunk.message)
           if (chunk.type === "finish") finish = chunk
         }
+        flushParts(true)
         finalText = stepText || finalText
         this.events.publish({ type: "model.stream.finished", sessionId, reason: finish?.reason ?? "stop" })
 
