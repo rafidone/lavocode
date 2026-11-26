@@ -430,7 +430,7 @@ describe("App render smoke", () => {
       expect(frame.split("\n")[0]).not.toContain("Close")
       await setup.mockMouse.click(columnOf(frame, "+"), 0)
       await setup.flush()
-      expect(createCalls).toBe(1)
+      expect(createCalls).toBe(0)
     } finally {
       await setup.dispose()
     }
@@ -505,7 +505,7 @@ describe("App render smoke", () => {
       await Bun.sleep(20)
       await setup.flush()
       expect(deleteCalls).toBe(0)
-      expect(createCalls).toBe(1)
+      expect(createCalls).toBe(0)
     } finally {
       await setup.dispose()
     }

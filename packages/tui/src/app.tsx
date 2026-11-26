@@ -135,6 +135,7 @@ export type AppInitialState = {
   sessions?: Session[]
   openSessionIds?: string[]
   themeName?: string
+  draft?: boolean
 }
 
 export type AppProps = {
@@ -439,6 +440,18 @@ function formatSessionDate(session: Session): string {
   return date.toISOString().replace("T", " ").slice(0, 19)
 }
 
+function blocksToMarkdown(blocks: Block[]): string {
+  return blocks
+    .map((block) => {
+      const title = block.title ?? block.kind
+      if (block.kind === "user") return `## ${title}\n\n${block.text}`
+      if (block.kind === "assistant") return `## ${title}\n\n${block.text}`
+      if (block.kind === "tool") return `## ${title}\n\n\`\`\`\n${block.text}\n\`\`\``
+      return `## ${title}\n\n${block.text}`
+    })
+    .join("\n\n")
+}
+
 function blocksFromDetail(detail: DetailLike): Block[] {
   const blocks: Block[] = []
   const messages = [...detail.messages].sort((left, right) => left.createdAt - right.createdAt)
@@ -656,6 +669,7 @@ export function App(props: AppProps) {
   const dimensions = useTerminalDimensions()
   const [session, setSession] = createSignal(props.session)
   const sessionId = () => session().id
+  const [isDraft, setIsDraft] = createSignal(props.initial?.draft ?? false)
   const [blocks, setBlocks] = createSignal<Block[]>(props.initial?.blocks ?? [])
   const [status, setStatus] = createSignal(props.initial?.status ?? "Ready")
   const [mode, setMode] = createSignal<Mode>(props.initial?.mode ?? props.session.mode)
@@ -682,7 +696,9 @@ export function App(props: AppProps) {
   const [pendingDeleteSessionId, setPendingDeleteSessionId] = createSignal<string | undefined>()
   const [sessionsCache, setSessionsCache] = createSignal<Session[]>(props.initial?.sessions ?? [])
   const [openSessionIds, setOpenSessionIds] = createSignal<string[]>(
-    props.initial?.openSessionIds ?? props.initial?.sessions?.map((item) => item.id) ?? [props.session.id],
+    props.initial?.openSessionIds ??
+      props.initial?.sessions?.map((item) => item.id) ??
+      (props.initial?.draft ? [] : [props.session.id]),
   )
 
   let tabsInitialized = Boolean(props.initial?.openSessionIds ?? props.initial?.sessions)
@@ -997,6 +1013,7 @@ export function App(props: AppProps) {
 
   const resetSessionView = (next: Session, nextBlocks: Block[] = []) => {
     setSession(next)
+    setIsDraft(false)
     setMode(next.mode)
     setAgentId(next.agentId)
     setModelId(next.modelId)
@@ -1079,6 +1096,12 @@ export function App(props: AppProps) {
   const selectModel = async (modelIdValue: string) => {
     if (!modelIdValue) return
     closeOverlay()
+    if (isDraft()) {
+      setModelId(modelIdValue)
+      setSession({ ...session(), modelId: modelIdValue })
+      setStatus(`Model: ${modelName(modelIdValue)}`)
+      return
+    }
     try {
       const updated = await props.client.setModel(sessionId(), { modelId: modelIdValue })
       setSession(updated)
@@ -1228,16 +1251,48 @@ export function App(props: AppProps) {
     }
   }
 
-  const newSession = async () => {
-    closeOverlay()
-    try {
-      const created = await props.client.createSession({ projectPath: props.projectPath })
-      resetSessionView(created)
-      addOpenSession(created.id)
-      setStatus("New session")
-    } catch (error) {
-      systemBlock(`New session failed: ${error instanceof Error ? error.message : String(error)}`, "error")
+  const startDraftSession = () => {
+    const current = session()
+    if (!isDraft()) {
+      setOpenSessionIds((ids) => [current.id, ...ids.filter((id) => id !== current.id)])
+      setSessionsCache((items) => [current, ...items.filter((item) => item.id !== current.id)])
     }
+    const draft = makeDraftSession(props.projectPath, modelId())
+    setSession(draft)
+    setIsDraft(true)
+    setMode(draft.mode)
+    setAgentId(draft.agentId)
+    setModelId(draft.modelId)
+    setBlocks([])
+    setStatus("Ready")
+    setBusy(false)
+    setElapsed(0)
+    setPromptText("")
+    setHistoryIndex(-1)
+    resetRunState()
+    setContextText("")
+    closeOverlay()
+    void refreshSessions()
+    focusPrompt()
+  }
+
+  const ensureRealSession = async (): Promise<string> => {
+    if (!isDraft()) return sessionId()
+    const created = await props.client.createSession({ projectPath: props.projectPath })
+    setSession(created)
+    setIsDraft(false)
+    setOpenSessionIds((current) => [created.id, ...current.filter((id) => id !== created.id)])
+    setSessionsCache((current) => [created, ...current.filter((item) => item.id !== created.id)])
+    return created.id
+  }
+
+  const newSession = async () => {
+    if (isDraft() && blocks().length === 0 && !busy()) {
+      closeOverlay()
+      focusPrompt()
+      return
+    }
+    startDraftSession()
   }
 
   const renameCurrentSession = async (title: string, targetId = sessionId()) => {
@@ -1252,6 +1307,13 @@ export function App(props: AppProps) {
       return
     }
     try {
+      if (isDraft() && targetId === sessionId()) {
+        const updated = { ...session(), title: next, updatedAt: Date.now() }
+        setSession(updated)
+        setStatus(`Renamed to “${updated.title}”`)
+        if (returnToResume) await openResume(sessionScopeAll(), overlayIndex())
+        return
+      }
       const updated = await props.client.renameSession(targetId, { title: next })
       if (updated.id === sessionId()) setSession(updated)
       cacheSession(updated)
@@ -1277,6 +1339,10 @@ export function App(props: AppProps) {
     )
 
   const closeSessionTab = async (id: string) => {
+    if (isDraft() && id === sessionId()) {
+      startDraftSession()
+      return
+    }
     tabsInitialized = true
     const ids = openSessionIds()
     const index = ids.indexOf(id)
@@ -1293,12 +1359,16 @@ export function App(props: AppProps) {
       setStatus(`Tab closed · ${session().title}`)
       return
     }
-    await newSession()
-    setStatus("Tab closed · new session ready")
+    startDraftSession()
   }
 
   const deleteSessionById = async (id: string, closeCurrentOverlay = false): Promise<boolean> => {
     if (!id) return false
+    if (isDraft() && id === sessionId()) {
+      if (closeCurrentOverlay) closeOverlay()
+      startDraftSession()
+      return true
+    }
     tabsInitialized = true
     const previousOpen = openSessionIds()
     const wasCurrent = id === sessionId()
@@ -1323,9 +1393,7 @@ export function App(props: AppProps) {
         setStatus(`Session deleted · ${fallback.title}`)
         return true
       }
-      const created = await props.client.createSession({ projectPath: props.projectPath })
-      resetSessionView(created)
-      addOpenSession(created.id)
+      startDraftSession()
       setStatus("Session deleted · new session ready")
       return true
     } catch (error) {
@@ -1380,6 +1448,14 @@ export function App(props: AppProps) {
 
   const clearConversation = async () => {
     closeOverlay()
+    if (isDraft()) {
+      setBlocks([])
+      resetRunState()
+      setBusy(false)
+      setElapsed(0)
+      setStatus("Conversation cleared")
+      return
+    }
     try {
       const result = await props.client.clearSession(sessionId())
       if (!result.ok) throw new Error("Session not found")
@@ -1395,6 +1471,10 @@ export function App(props: AppProps) {
   }
 
   const exportConversation = async () => {
+    if (isDraft()) {
+      openTextOverlay("Markdown export", blocksToMarkdown(blocks()))
+      return
+    }
     try {
       const result = await props.client.exportSession(sessionId())
       openTextOverlay("Markdown export", result.markdown)
@@ -1415,7 +1495,7 @@ export function App(props: AppProps) {
 
   const showPermissions = async () => {
     try {
-      const result = await props.client.permissions({ sessionId: sessionId() })
+      const result = await props.client.permissions(isDraft() ? undefined : { sessionId: sessionId() })
       openTextOverlay("Permissions", result.text)
     } catch (error) {
       systemBlock(`Permissions failed: ${error instanceof Error ? error.message : String(error)}`, "error")
@@ -1448,7 +1528,8 @@ export function App(props: AppProps) {
     closeOverlay()
     appendBlock({ id: newId("blk"), kind: "user", title: "Shell", text: `!${command}` })
     try {
-      const result = await props.client.shell({ path: props.projectPath, command, sessionId: sessionId() })
+      const targetId = await ensureRealSession()
+      const result = await props.client.shell({ path: props.projectPath, command, sessionId: targetId })
       appendBlock({
         id: newId("blk"),
         kind: "system",
@@ -1601,7 +1682,8 @@ export function App(props: AppProps) {
     setBusy(true)
     setStatus("Working")
     try {
-      await props.client.prompt(sessionId(), { text: promptTextValue, agentId: general ? "general" : agentId() })
+      const targetId = await ensureRealSession()
+      await props.client.prompt(targetId, { text: promptTextValue, agentId: general ? "general" : agentId() })
     } catch (error) {
       finishRun("error")
       systemBlock(`Prompt failed: ${error instanceof Error ? error.message : String(error)}`, "error")
@@ -1613,6 +1695,10 @@ export function App(props: AppProps) {
     if (next === previous) return
     setMode(next)
     setStatus(`${next} mode`)
+    if (isDraft()) {
+      setSession({ ...session(), mode: next })
+      return
+    }
     try {
       const updated = await props.client.setMode(sessionId(), { mode: next })
       setSession(updated)
@@ -1628,6 +1714,7 @@ export function App(props: AppProps) {
 
   const interrupt = async () => {
     if (!busy()) return
+    if (isDraft()) return
     setStatus("Interrupting")
     try {
       await props.client.interrupt(sessionId())
@@ -1893,6 +1980,7 @@ export function App(props: AppProps) {
   }
 
   const reloadSession = async () => {
+    if (isDraft()) return
     try {
       const detail = await props.client.getSession(sessionId())
       setSession(detail.session)
@@ -2858,11 +2946,26 @@ export function App(props: AppProps) {
   )
 }
 
+function makeDraftSession(projectPath: string, modelId = "lavocode/free-default"): Session {
+  const now = Date.now()
+  return {
+    id: newId("draft"),
+    projectId: projectPath,
+    title: "New session",
+    agentId: "build",
+    mode: "build",
+    status: "idle",
+    modelId,
+    createdAt: now,
+    updatedAt: now,
+  }
+}
+
 export async function launchTui(options: TuiOptions): Promise<void> {
   const detail = options.sessionId ? await options.client.getSession(options.sessionId) : undefined
-  const session = detail?.session ?? (await options.client.createSession({ projectPath: options.projectPath }))
   const config = await options.client.getConfig().catch(() => undefined)
   if (config?.theme) setActiveTheme(config.theme)
+  const session = detail?.session ?? makeDraftSession(options.projectPath, config?.defaultModel)
 
   const renderer = await createCliRenderer({ exitOnCtrlC: true })
   const destroyed = new Promise<void>((resolveDestroyed) => {
@@ -2875,7 +2978,11 @@ export async function launchTui(options: TuiOptions): Promise<void> {
         client={options.client}
         session={session}
         projectPath={options.projectPath}
-        initial={{ blocks: detail ? blocksFromDetail(detail) : [], themeName: config?.theme }}
+        initial={{
+          blocks: detail ? blocksFromDetail(detail) : [],
+          themeName: config?.theme,
+          draft: !detail,
+        }}
       />
     ),
     renderer,
