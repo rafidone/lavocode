@@ -238,7 +238,10 @@ describe("provider registry", () => {
       const config = defaultConfig()
       config.providers.ollama = { enabled: true, baseURL: server.url.toString().replace(/\/$/, "") }
       const models = await listModels(config)
-      expect(models.map((model) => model.id)).toEqual(["ollama:local-coder:latest"])
+      expect(models.filter((model) => model.provider === "ollama").map((model) => model.id)).toEqual([
+        "ollama:local-coder:latest",
+      ])
+      expect(models.some((model) => model.provider === "ollama" && model.id.includes("qwen2.5-coder"))).toBe(false)
       expect(await unavailableReason("ollama:local-coder:latest", config)).toBeUndefined()
       expect(await unavailableReason("ollama:qwen2.5-coder", config)).toContain("not installed")
     } finally {

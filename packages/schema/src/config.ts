@@ -3,7 +3,16 @@ import { z } from "zod"
 export const PermissionDecision = z.enum(["allow", "ask", "deny"])
 export type PermissionDecision = z.infer<typeof PermissionDecision>
 
-export const ProviderId = z.enum(["lavocode", "openrouter", "gemini", "groq", "ollama", "openai", "anthropic"])
+export const ProviderId = z.enum([
+  "lavocode",
+  "opencode",
+  "openrouter",
+  "gemini",
+  "groq",
+  "ollama",
+  "openai",
+  "anthropic",
+])
 export type ProviderId = z.infer<typeof ProviderId>
 
 export const ProviderConfig = z.object({

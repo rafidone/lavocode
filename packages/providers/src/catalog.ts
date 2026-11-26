@@ -20,6 +20,15 @@ export const MODEL_CATALOG: ModelInfo[] = [
     costTier: "free",
   },
   {
+    id: "opencode:big-pickle",
+    provider: "opencode",
+    name: "Big Pickle",
+    contextWindow: 200000,
+    tools: true,
+    reasoning: true,
+    costTier: "free",
+  },
+  {
     id: "openrouter:qwen/qwen3-coder:free",
     provider: "openrouter",
     name: "Qwen3 Coder (OpenRouter)",

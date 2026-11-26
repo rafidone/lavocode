@@ -69,6 +69,7 @@ export class SessionRunner {
     this.controllers.set(sessionId, controller)
     let finalText = ""
     let finalStatus: "idle" | "error" | "interrupted" = "idle"
+    let activeTextPartId: string | undefined
 
     try {
       if (input.mode && input.mode !== session.mode) this.setMode(sessionId, input.mode)
@@ -153,6 +154,7 @@ export class SessionRunner {
           createdAt: Date.now(),
         })
         const textPartId = newId("part")
+        activeTextPartId = textPartId
         this.store.addPart({
           id: textPartId,
           messageId: assistantMessageId,
@@ -292,6 +294,11 @@ export class SessionRunner {
       if (!controller.signal.aborted) {
         const message = error instanceof Error ? error.message : String(error)
         finalStatus = "error"
+        if (activeTextPartId) {
+          try {
+            this.store.updatePart(activeTextPartId, `Error: ${message}`)
+          } catch {}
+        }
         this.events.publish({ type: "error.raised", sessionId, message })
       }
     } finally {

@@ -78,19 +78,19 @@ const openAICompatibleProvider = (id: ProviderId, baseURL: (config: Config) => s
   id,
   async listModels(config) {
     const apiKey = config.providers[id]?.apiKey
-    if (!apiKey && id !== "lavocode") return []
+    if (!apiKey && id !== "lavocode" && id !== "opencode") return []
     const url = `${baseURL(config).replace(/\/$/, "")}/models`
     const headers: Record<string, string> = apiKey ? { authorization: `Bearer ${apiKey}` } : {}
     try {
       const response = await fetch(url, { headers, signal: AbortSignal.timeout(MODEL_FETCH_TIMEOUT_MS) })
       // A reachable gateway without a models endpoint can still serve the known
       // catalog. A gateway that cannot be reached at all must not advertise models.
-      if (!response.ok) return id === "lavocode" ? catalogFor("lavocode") : []
+      if (!response.ok) return id === "lavocode" || id === "opencode" ? catalogFor(id) : []
       const dynamic = fromOpenAIModels(id, await fetchModels(response))
-      if (id !== "lavocode") return dynamic
-      return dedupe([...dynamic, ...catalogFor("lavocode")])
+      if (id !== "lavocode" && id !== "opencode") return dynamic
+      return dedupe([...catalogFor(id), ...dynamic])
     } catch {
-      return []
+      return id === "opencode" ? catalogFor("opencode") : []
     }
   },
   stream(model, input, config, signal) {
@@ -112,6 +112,7 @@ function contextFor(
 
 const openAIBaseURLs: Partial<Record<ProviderId, (config: Config) => string>> = {
   lavocode: (config) => `${config.gatewayURL}/v1`,
+  opencode: () => "https://opencode.ai/inference/openai/v1",
   openrouter: () => "https://openrouter.ai/api/v1",
   groq: () => "https://api.groq.com/openai/v1",
   openai: () => "https://api.openai.com/v1",
@@ -119,6 +120,7 @@ const openAIBaseURLs: Partial<Record<ProviderId, (config: Config) => string>> = 
 
 const providers: Record<ProviderId, Provider> = {
   lavocode: openAICompatibleProvider("lavocode", (config) => `${config.gatewayURL}/v1`),
+  opencode: openAICompatibleProvider("opencode", () => "https://opencode.ai/inference/openai/v1"),
   openrouter: openAICompatibleProvider("openrouter", () => "https://openrouter.ai/api/v1"),
   groq: openAICompatibleProvider("groq", () => "https://api.groq.com/openai/v1"),
   openai: openAICompatibleProvider("openai", () => "https://api.openai.com/v1"),
@@ -278,7 +280,7 @@ export async function listModels(config: Config): Promise<ModelInfo[]> {
       (Object.keys(providers) as ProviderId[]).map(async (id) => {
         const setting = config.providers[id]
         if (setting?.enabled === false) return []
-        if (id !== "lavocode" && id !== "ollama" && !setting?.apiKey) return []
+        if (id !== "lavocode" && id !== "ollama" && id !== "opencode" && !setting?.apiKey) return []
         return providers[id].listModels(config)
       }),
     )
@@ -341,6 +343,12 @@ export async function unavailableReason(modelId: string, config: Config): Promis
     return undefined
   }
 
+  if (provider === "opencode") {
+    const models = await listModels(config)
+    if (models.some((item) => item.provider === "opencode")) return undefined
+    return "OpenCode provider is unreachable. Check your connection or run /connect opencode <api-key>."
+  }
+
   if (!setting?.apiKey) {
     return `No API key configured for ${provider}. Run /connect ${provider} <api-key>.`
   }
@@ -381,6 +389,17 @@ async function probeConnection(input: ConnectionInput, candidate: Config): Promi
       return response.ok
         ? { ok: true, message: "Ollama reachable" }
         : { ok: false, message: `Ollama returned HTTP ${response.status}. Check the base URL and try again.` }
+    }
+    if (input.provider === "opencode") {
+      const url = `${base || "https://opencode.ai/inference/openai/v1"}/models`
+      const key = candidate.providers.opencode?.apiKey
+      const response = await fetch(url, {
+        headers: key ? { authorization: `Bearer ${key}` } : {},
+        signal: AbortSignal.timeout(CONNECTION_TIMEOUT_MS),
+      })
+      return response.ok
+        ? { ok: true, message: "OpenCode provider reachable" }
+        : { ok: false, message: `OpenCode provider returned HTTP ${response.status}. Check the connection or API key.` }
     }
     if (input.provider === "gemini") {
       const apiKey = candidate.providers.gemini?.apiKey ?? ""
