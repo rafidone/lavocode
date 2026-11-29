@@ -3,7 +3,12 @@ import { withTimeoutSignal, streamTimeoutMs } from "./abort.js"
 import { anthropic } from "./anthropic.js"
 import { catalogFor, isCuratedModel, MODEL_CATALOG } from "./catalog.js"
 import { gemini } from "./gemini.js"
-import { clearOpenCodeServiceCache, opencodeServiceStatus, streamOpenCodeService } from "./opencode-service.js"
+import {
+  clearOpenCodeServiceCache,
+  opencodeServiceCatalog,
+  opencodeServiceStatus,
+  streamOpenCodeService,
+} from "./opencode-service.js"
 import { ollama } from "./ollama.js"
 import { openAICompatible } from "./openai-compatible.js"
 import type { Provider, ProviderContext } from "./types.js"
@@ -72,7 +77,10 @@ async function readinessFor(provider: ProviderId, config: Config): Promise<Readi
   if (config.providers[provider]?.enabled === false) {
     return { status: "unavailable", message: `Provider ${provider} is disabled in configuration.` }
   }
-  if (provider === "opencode") return opencodeServiceStatus()
+  if (provider === "opencode") {
+    const catalog = await opencodeServiceCatalog()
+    return { status: catalog.status, message: catalog.message }
+  }
   if (provider === "lavocode") {
     const gateway = config.gatewayURL.replace(/\/$/, "")
     return cachedReadiness(`lavocode:${gateway}`, async () => {
@@ -157,6 +165,19 @@ async function curatedModelsFor(provider: ProviderId, config: Config): Promise<M
   if (provider === "ollama") return (await inspectOllama(config)).models
   const template = catalogFor(provider)
   if (template.length === 0) return []
+  if (provider === "opencode") {
+    const catalog = await opencodeServiceCatalog()
+    if (catalog.status !== "ready") return withStatus(template, { status: catalog.status, message: catalog.message })
+    return template.map((model) =>
+      catalog.ids.has(model.id.slice("opencode:".length))
+        ? { ...model, status: "ready", statusMessage: catalog.message }
+        : {
+            ...model,
+            status: "unavailable",
+            statusMessage: "OpenCode no longer offers this model. Run /models to choose another free model.",
+          },
+    )
+  }
   return withStatus(template, await readinessFor(provider, config))
 }
 
@@ -326,6 +347,15 @@ export async function unavailableReason(modelId: string, config: Config): Promis
   const curated = curatedIdFor(provider, modelId, model)
   if (!curated) {
     return `Model "${modelId}" is not in the curated catalog. Run /models to choose a supported model.`
+  }
+
+  if (provider === "opencode") {
+    const catalog = await opencodeServiceCatalog()
+    if (catalog.status !== "ready") return catalog.message
+    if (!catalog.ids.has(model)) {
+      return `OpenCode no longer offers "${model}". Run /models to choose another free model.`
+    }
+    return undefined
   }
 
   if (provider === "ollama") {

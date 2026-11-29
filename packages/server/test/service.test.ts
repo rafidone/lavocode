@@ -266,54 +266,73 @@ describe("local service", () => {
   })
 
   test("connect refreshes models and setModel persists the default model", async () => {
-    home = await mkdtemp(join(tmpdir(), "lavocode-service-"))
-    process.env.LAVOCODE_HOME = home
-    const projectPath = await mkdtemp(join(tmpdir(), "lavocode-project-"))
-    projects.push(projectPath)
-    const config = defaultConfig()
-    config.providers.openrouter = { enabled: true, apiKey: "secret-key" }
-    service = await startService({ projectPath, config, token: "test-token", port: 0 })
-    const headers = { authorization: "Bearer test-token", "content-type": "application/json" }
-    const eventTypes: string[] = []
-    service.events.subscribe((event) => eventTypes.push(event.type))
-
-    const connected = await fetch(`${service.info.url}/connect`, {
-      method: "POST",
-      headers,
-      body: JSON.stringify({ provider: "ollama" }),
+    const ollama = Bun.serve({
+      port: 0,
+      async fetch(request) {
+        const pathname = new URL(request.url).pathname
+        if (pathname === "/api/tags") {
+          return Response.json({ models: [{ name: "qwen2.5-coder:32b", details: { context_length: 32768 } }] })
+        }
+        if (pathname === "/api/show") {
+          await request.json()
+          return Response.json({ capabilities: ["completion", "tools"] })
+        }
+        return new Response("not found", { status: 404 })
+      },
     })
-    expect(connected.status).toBe(200)
-    const publicConfig = (await connected.json()) as { providers: Record<string, { apiKey?: string }> }
-    expect(publicConfig.providers.openrouter?.apiKey).toBeUndefined()
-    expect(eventTypes).toContain("models.updated")
+    try {
+      home = await mkdtemp(join(tmpdir(), "lavocode-service-"))
+      process.env.LAVOCODE_HOME = home
+      const projectPath = await mkdtemp(join(tmpdir(), "lavocode-project-"))
+      projects.push(projectPath)
+      const config = defaultConfig()
+      config.providers.openrouter = { enabled: true, apiKey: "secret-key" }
+      config.providers.ollama = { enabled: true, baseURL: ollama.url.toString().replace(/\/$/, "") }
+      service = await startService({ projectPath, config, token: "test-token", port: 0 })
+      const headers = { authorization: "Bearer test-token", "content-type": "application/json" }
+      const eventTypes: string[] = []
+      service.events.subscribe((event) => eventTypes.push(event.type))
 
-    const created = await fetch(`${service.info.url}/session`, {
-      method: "POST",
-      headers,
-      body: JSON.stringify({ projectPath }),
-    })
-    const session = (await created.json()) as { id: string }
-    const setModel = await fetch(`${service.info.url}/session/${session.id}/model`, {
-      method: "POST",
-      headers,
-      body: JSON.stringify({ modelId: "openai:gpt-4o-mini" }),
-    })
-    expect(setModel.status).toBe(200)
-    expect(service.config.defaultModel).toBe("openai:gpt-4o-mini")
-    expect(service.config.providers.openrouter?.apiKey).toBe("secret-key")
+      const connected = await fetch(`${service.info.url}/connect`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ provider: "ollama" }),
+      })
+      expect(connected.status).toBe(200)
+      const publicConfig = (await connected.json()) as { providers: Record<string, { apiKey?: string }> }
+      expect(publicConfig.providers.openrouter?.apiKey).toBeUndefined()
+      expect(eventTypes).toContain("models.updated")
 
-    const saved = JSON.parse(await Bun.file(join(home!, "config.json")).text()) as {
-      defaultModel: string
-      providers: Record<string, { apiKey?: string }>
+      const created = await fetch(`${service.info.url}/session`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ projectPath }),
+      })
+      const session = (await created.json()) as { id: string }
+      const setModel = await fetch(`${service.info.url}/session/${session.id}/model`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ modelId: "openai:gpt-4o-mini" }),
+      })
+      expect(setModel.status).toBe(200)
+      expect(service.config.defaultModel).toBe("openai:gpt-4o-mini")
+      expect(service.config.providers.openrouter?.apiKey).toBe("secret-key")
+
+      const saved = JSON.parse(await Bun.file(join(home!, "config.json")).text()) as {
+        defaultModel: string
+        providers: Record<string, { apiKey?: string }>
+      }
+      expect(saved.defaultModel).toBe("openai:gpt-4o-mini")
+      expect(saved.providers.openrouter?.apiKey).toBe("secret-key")
+
+      const next = await fetch(`${service.info.url}/session`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ projectPath }),
+      })
+      expect(((await next.json()) as { modelId: string }).modelId).toBe("openai:gpt-4o-mini")
+    } finally {
+      ollama.stop(true)
     }
-    expect(saved.defaultModel).toBe("openai:gpt-4o-mini")
-    expect(saved.providers.openrouter?.apiKey).toBe("secret-key")
-
-    const next = await fetch(`${service.info.url}/session`, {
-      method: "POST",
-      headers,
-      body: JSON.stringify({ projectPath }),
-    })
-    expect(((await next.json()) as { modelId: string }).modelId).toBe("openai:gpt-4o-mini")
   })
 })

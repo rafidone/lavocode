@@ -19,6 +19,12 @@ type ServiceEvent = {
   data?: Record<string, unknown>
 }
 
+export type OpenCodeServiceCatalog = {
+  status: ServiceStatus["status"]
+  message: string
+  ids: Set<string>
+}
+
 const ServiceFile = z.object({
   url: z.string().min(1).optional(),
   password: z.string().min(1),
@@ -29,16 +35,31 @@ const ServiceEventSchema = z.object({
   data: z.record(z.string(), z.unknown()).optional(),
 })
 
+const ServiceModelSchema = z.object({
+  modelID: z.string(),
+  providerID: z.string(),
+  status: z.string().optional(),
+  enabled: z.boolean().optional(),
+  cost: z.array(z.object({ input: z.number().optional(), output: z.number().optional() }).passthrough()).optional(),
+  capabilities: z.object({ tools: z.boolean().optional() }).passthrough().optional(),
+})
+
+const ServiceCatalogSchema = z.object({
+  data: z.array(ServiceModelSchema),
+})
+
 const READINESS_TTL_MS = 5_000
 const REQUEST_TIMEOUT_MS = 1_500
 const EVENT_SUBSCRIBE_DELAY_MS = 100
 
 let credentialsCache: { at: number; value?: ServiceCredentials } | undefined
 let readinessCache: { at: number; value: ServiceStatus } | undefined
+let catalogCache: { at: number; value: OpenCodeServiceCatalog } | undefined
 
 export function clearOpenCodeServiceCache(): void {
   credentialsCache = undefined
   readinessCache = undefined
+  catalogCache = undefined
 }
 
 function stateServicePath(): string {
@@ -141,6 +162,67 @@ export async function opencodeServiceStatus(): Promise<ServiceStatus> {
     }
   }
   readinessCache = { at: Date.now(), value }
+  return value
+}
+
+export async function opencodeServiceCatalog(): Promise<OpenCodeServiceCatalog> {
+  const cached = catalogCache
+  if (cached && Date.now() - cached.at < READINESS_TTL_MS) return cached.value
+
+  const credentials = await serviceCredentials()
+  let value: OpenCodeServiceCatalog
+  if (!credentials) {
+    value = {
+      status: "unconfigured",
+      message: "OpenCode service is not configured. Start OpenCode with `opencode serve`.",
+      ids: new Set(),
+    }
+  } else {
+    try {
+      const response = await serviceFetch(credentials, "/api/model", {
+        signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+      })
+      if (!response.ok) {
+        value = {
+          status: "unavailable",
+          message: `OpenCode service returned HTTP ${response.status} while listing models. Start OpenCode with \`opencode serve\`.`,
+          ids: new Set(),
+        }
+      } else {
+        const parsed = ServiceCatalogSchema.safeParse(await response.json())
+        if (!parsed.success) {
+          value = {
+            status: "unavailable",
+            message: "OpenCode service returned an unexpected model catalog. Start OpenCode with `opencode serve`.",
+            ids: new Set(),
+          }
+        } else {
+          const ids = new Set<string>()
+          for (const model of parsed.data.data) {
+            const free = (model.cost ?? []).some((cost) => cost.input === 0 && cost.output === 0)
+            if (
+              model.providerID !== "opencode" ||
+              model.status !== "active" ||
+              model.enabled !== true ||
+              !free ||
+              model.capabilities?.tools !== true
+            ) {
+              continue
+            }
+            ids.add(model.modelID)
+          }
+          value = { status: "ready", message: "OpenCode free model ready", ids }
+        }
+      }
+    } catch {
+      value = {
+        status: "unavailable",
+        message: "OpenCode service is unreachable. Start OpenCode with `opencode serve`.",
+        ids: new Set(),
+      }
+    }
+  }
+  catalogCache = { at: Date.now(), value }
   return value
 }
 

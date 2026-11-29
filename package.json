@@ -32,7 +32,7 @@
       "oxlint": "1.93.0",
       "prettier": "3.6.2",
       "solid-js": "1.9.17",
-      "turbo": "2.10.2",
+      "turbo": "2.11.13",
       "typescript": "5.9.3",
       "zod": "4.6.7"
     }

@@ -281,6 +281,73 @@ describe("provider registry", () => {
     expect(models.some((model) => model.id === "gemini:gemini-2.5-flash")).toBe(true)
   })
 
+  test("marks only active, free, tool-capable OpenCode models ready", async () => {
+    const server = Bun.serve({
+      port: 0,
+      fetch(request) {
+        if (new URL(request.url).pathname !== "/api/model") return new Response("not found", { status: 404 })
+        return Response.json({
+          data: [
+            {
+              modelID: "big-pickle",
+              providerID: "opencode",
+              status: "active",
+              enabled: true,
+              cost: [{ input: 0, output: 0 }],
+              capabilities: { tools: true },
+            },
+            {
+              modelID: "seaglass-alpha-free",
+              providerID: "opencode",
+              status: "active",
+              enabled: true,
+              cost: [{ input: 0, output: 0 }],
+              capabilities: { tools: true },
+            },
+            {
+              modelID: "deepseek-v4.1-flash-free",
+              providerID: "opencode",
+              status: "inactive",
+              enabled: true,
+              cost: [{ input: 0, output: 0 }],
+              capabilities: { tools: true },
+            },
+            {
+              modelID: "hy4-flash-free",
+              providerID: "opencode",
+              status: "active",
+              enabled: true,
+              cost: [{ input: 1, output: 1 }],
+              capabilities: { tools: true },
+            },
+          ],
+        })
+      },
+    })
+    const previousURL = process.env.OPENCODE_SERVICE_URL
+    const previousPassword = process.env.OPENCODE_SERVICE_PASSWORD
+    process.env.OPENCODE_SERVICE_URL = server.url.toString().replace(/\/$/, "")
+    process.env.OPENCODE_SERVICE_PASSWORD = "test-password"
+    clearModelCache()
+    try {
+      const config = defaultConfig()
+      const models = (await listModels(config)).filter((model) => model.provider === "opencode")
+      expect(models.find((model) => model.id === "opencode:big-pickle")?.status).toBe("ready")
+      expect(models.find((model) => model.id === "opencode:seaglass-alpha-free")?.status).toBe("ready")
+      expect(models.find((model) => model.id === "opencode:deepseek-v4.1-flash-free")?.status).toBe("unavailable")
+      expect(models.find((model) => model.id === "opencode:hy4-flash-free")?.status).toBe("unavailable")
+      expect(await unavailableReason("opencode:seaglass-alpha-free", config)).toBeUndefined()
+      expect(await unavailableReason("opencode:hy4-flash-free", config)).toContain("no longer offers")
+    } finally {
+      if (previousURL === undefined) delete process.env.OPENCODE_SERVICE_URL
+      else process.env.OPENCODE_SERVICE_URL = previousURL
+      if (previousPassword === undefined) delete process.env.OPENCODE_SERVICE_PASSWORD
+      else process.env.OPENCODE_SERVICE_PASSWORD = previousPassword
+      clearModelCache()
+      server.stop(true)
+    }
+  })
+
   test("verifies connection details before accepting them", async () => {
     const server = Bun.serve({
       port: 0,
