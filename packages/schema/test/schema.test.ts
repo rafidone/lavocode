@@ -5,7 +5,7 @@ describe("schemas", () => {
   test("config defaults", () => {
     const config = defaultConfig()
     expect(config.version).toBe(1)
-    expect(config.defaultModel).toBe("lavocode/free-default")
+    expect(config.defaultModel).toBe("opencode:big-pickle")
     expect(config.theme).toBe("lavocode-mono")
   })
 

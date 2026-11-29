@@ -46,22 +46,23 @@ irm https://lavocode.dev/install.ps1 | iex
 
 ## AI Providers & Configuration
 
-| Access                | Provider   | Config ID    | API key | Notes                                                      |
-| --------------------- | ---------- | ------------ | ------- | ---------------------------------------------------------- |
-| Built-in free gateway | Lavocode   | `lavocode`   | No      | Default access, starting with `lavocode/free-default`      |
-| BYOK                  | OpenRouter | `openrouter` | Yes     | Broad model catalog through one OpenAI-compatible endpoint |
-| BYOK                  | Gemini     | `gemini`     | Yes     | Google Gemini streaming with tool calls                    |
-| BYOK                  | Groq       | `groq`       | Yes     | Fast OpenAI-compatible inference                           |
-| BYOK                  | OpenAI     | `openai`     | Yes     | OpenAI chat and tool-call models                           |
-| BYOK                  | Anthropic  | `anthropic`  | Yes     | Claude models with native tool use                         |
-| Local                 | Ollama     | `ollama`     | No      | Runs against a local Ollama daemon                         |
+| Access                 | Provider   | Config ID    | API key | Notes                                                                      |
+| ---------------------- | ---------- | ------------ | ------- | -------------------------------------------------------------------------- |
+| Local OpenCode service | OpenCode   | `opencode`   | No      | Default model: `opencode:big-pickle`, through the running OpenCode service |
+| Built-in free gateway  | Lavocode   | `lavocode`   | No      | Fallback gateway model `lavocode/free-default`                             |
+| BYOK                   | OpenRouter | `openrouter` | Yes     | Curated DeepSeek and Qwen coding models                                    |
+| BYOK                   | Gemini     | `gemini`     | Yes     | Gemini 2.5 Pro and Flash with tool calls                                   |
+| BYOK                   | Groq       | `groq`       | Yes     | Fast OpenAI-compatible inference                                           |
+| BYOK                   | OpenAI     | `openai`     | Yes     | GPT-4.1, GPT-4o, and o3-mini                                               |
+| BYOK                   | Anthropic  | `anthropic`  | Yes     | Claude Sonnet 4 and Claude 3.7 Sonnet                                      |
+| Local                  | Ollama     | `ollama`     | No      | Only installed, tool-capable models are listed                             |
 
 Configuration lives at `~/.lavocode/config.json`. You can store keys there or connect a provider with `lavocode connect <provider> <key>`.
 
 ```json
 {
   "version": 1,
-  "defaultModel": "lavocode/free-default",
+  "defaultModel": "opencode:big-pickle",
   "theme": "lavocode-mono",
   "providers": {
     "lavocode": { "enabled": true },

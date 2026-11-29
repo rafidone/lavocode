@@ -1257,6 +1257,7 @@
                         "type": "string",
                         "enum": [
                           "lavocode",
+                          "opencode",
                           "openrouter",
                           "gemini",
                           "groq",
@@ -1284,6 +1285,17 @@
                           "paid",
                           "local"
                         ]
+                      },
+                      "status": {
+                        "type": "string",
+                        "enum": [
+                          "ready",
+                          "unconfigured",
+                          "unavailable"
+                        ]
+                      },
+                      "statusMessage": {
+                        "type": "string"
                       }
                     },
                     "required": [
@@ -1480,6 +1492,7 @@
                     "type": "string",
                     "enum": [
                       "lavocode",
+                      "opencode",
                       "openrouter",
                       "gemini",
                       "groq",
@@ -2337,6 +2350,7 @@
                                 "type": "string",
                                 "enum": [
                                   "lavocode",
+                                  "opencode",
                                   "openrouter",
                                   "gemini",
                                   "groq",
@@ -2364,6 +2378,17 @@
                                   "paid",
                                   "local"
                                 ]
+                              },
+                              "status": {
+                                "type": "string",
+                                "enum": [
+                                  "ready",
+                                  "unconfigured",
+                                  "unavailable"
+                                ]
+                              },
+                              "statusMessage": {
+                                "type": "string"
                               }
                             },
                             "required": [

@@ -73,6 +73,7 @@ export type Option = {
   hint?: string
   description?: string
   section?: string
+  disabled?: boolean
 }
 
 export type Overlay =
@@ -1087,12 +1088,17 @@ export function App(props: AppProps) {
         return
       }
       setOptions(
-        models.map((model) => ({
-          label: model.name,
-          value: model.id,
-          hint: `${model.provider} · ${model.costTier}`,
-          section: model.provider === "lavocode" ? "Lavocode" : model.provider,
-        })),
+        models.map((model) => {
+          const ready = model.status === "ready"
+          return {
+            label: model.name,
+            value: model.id,
+            hint: `${model.provider} · ${ready ? "ready" : (model.status ?? "unknown")} · ${model.costTier}`,
+            description: model.statusMessage,
+            section: `${model.provider} · ${model.status ?? "unknown"}`,
+            disabled: !ready,
+          }
+        }),
       )
     } catch (error) {
       closeOverlay()
@@ -1872,6 +1878,13 @@ export function App(props: AppProps) {
     }
     const option = filteredOptions()[overlayIndex()]
     if (!option?.value) return
+    if (option.disabled) {
+      systemBlock(
+        option.description ?? `${option.label} is not configured. Run /connect ${option.value.split(":")[0]}.`,
+        "error",
+      )
+      return
+    }
     if (current.kind === "models" && option.value.startsWith("/")) {
       closeOverlay()
       queueMicrotask(() => void runCommand(option.value))
@@ -2863,18 +2876,21 @@ export function App(props: AppProps) {
                             const isCurrentTheme = () =>
                               current.kind === "themes" && option.value === currentThemeName()
                             const isCommand = () => current.kind === "commands"
-                            const marker = () => (pending() ? " " : isCurrentTheme() ? "●" : selected() ? "›" : " ")
+                            const showDescription = () =>
+                              isCommand() || (current.kind === "models" && option.disabled === true)
+                            const marker = () =>
+                              pending() ? " " : option.disabled ? "·" : isCurrentTheme() ? "●" : selected() ? "›" : " "
                             const label = () => (pending() ? "Press ctrl+d again to confirm" : option.label)
                             const hint = () => (pending() ? "" : option.hint ? option.hint : "")
-                            const desc = () => (pending() ? "" : (option.description ?? ""))
+                            const desc = () => (pending() || !showDescription() ? "" : (option.description ?? ""))
                             return (
                               <box
-                                height={isCommand() && desc() ? 2 : 1}
+                                height={showDescription() && desc() ? 2 : 1}
                                 backgroundColor={
                                   pending() ? theme.error : selected() ? theme.focusBackground : theme.surfaceRaised
                                 }
                                 flexDirection="column"
-                                justifyContent={isCommand() && desc() ? "center" : "flex-start"}
+                                justifyContent={showDescription() && desc() ? "center" : "flex-start"}
                               >
                                 <box flexDirection="row" justifyContent="space-between" paddingRight={1}>
                                   <text
@@ -2889,7 +2905,7 @@ export function App(props: AppProps) {
                                     )}
                                   </For>
                                 </box>
-                                <For each={one(isCommand() && desc() ? desc() : undefined)}>
+                                <For each={one(showDescription() && desc() ? desc() : undefined)}>
                                   {(value) => (
                                     <text fg={selected() ? theme.textMuted : theme.textFaint}>{`    ${value}`}</text>
                                   )}
@@ -2997,7 +3013,7 @@ export function App(props: AppProps) {
   )
 }
 
-function makeDraftSession(projectPath: string, modelId = "lavocode/free-default"): Session {
+function makeDraftSession(projectPath: string, modelId = "opencode:big-pickle"): Session {
   const now = Date.now()
   return {
     id: newId("draft"),

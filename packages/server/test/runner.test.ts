@@ -76,11 +76,15 @@ describe("SessionRunner", () => {
       },
     })
 
-    const config = { ...defaultConfig(), gatewayURL: server.url.toString().replace(/\/$/, "") }
+    const config = {
+      ...defaultConfig(),
+      defaultModel: "lavocode/free-default",
+      gatewayURL: server.url.toString().replace(/\/$/, ""),
+    }
     const bus = new EventBus()
     const store = new SessionStore(join(home, "test.db"), (event) => bus.publish(event))
     stores.push(store)
-    const session = store.createSession(project)
+    const session = store.createSession(project, { modelId: "lavocode/free-default" })
     const events: Event[] = []
     const unsubscribe = bus.subscribe((event) => events.push(event))
     const permissions = new PermissionBroker(config, store, bus)
@@ -117,11 +121,11 @@ describe("SessionRunner", () => {
     const home = await mkdtemp(join(tmpdir(), "lavocode-runner-home-"))
     dirs.push(project, home)
 
-    const config = { ...defaultConfig(), gatewayURL: "http://127.0.0.1:9" }
+    const config = { ...defaultConfig(), defaultModel: "lavocode/free-default", gatewayURL: "http://127.0.0.1:9" }
     const bus = new EventBus()
     const store = new SessionStore(join(home, "test.db"), (event) => bus.publish(event))
     stores.push(store)
-    const session = store.createSession(project)
+    const session = store.createSession(project, { modelId: "lavocode/free-default" })
     const events: Event[] = []
     const unsubscribe = bus.subscribe((event) => events.push(event))
     const permissions = new PermissionBroker(config, store, bus)
@@ -172,11 +176,15 @@ describe("SessionRunner", () => {
       },
     })
 
-    const config = { ...defaultConfig(), gatewayURL: server.url.toString().replace(/\/$/, "") }
+    const config = {
+      ...defaultConfig(),
+      defaultModel: "lavocode/free-default",
+      gatewayURL: server.url.toString().replace(/\/$/, ""),
+    }
     const bus = new EventBus()
     const store = new SessionStore(join(home, "test.db"), (event) => bus.publish(event))
     stores.push(store)
-    const session = store.createSession(project)
+    const session = store.createSession(project, { modelId: "lavocode/free-default" })
     const events: Event[] = []
     const unsubscribe = bus.subscribe((event) => events.push(event))
     const permissions = new PermissionBroker(config, store, bus)

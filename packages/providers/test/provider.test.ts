@@ -3,7 +3,14 @@ import { defaultConfig, type StreamChunk, type StreamInput } from "@lavocode/sch
 import { anthropic } from "../src/anthropic.js"
 import { gemini } from "../src/gemini.js"
 import { ollama } from "../src/ollama.js"
-import { checkConnection, listModels, parseModel, streamModel, unavailableReason } from "../src/index.js"
+import {
+  checkConnection,
+  clearModelCache,
+  listModels,
+  parseModel,
+  streamModel,
+  unavailableReason,
+} from "../src/index.js"
 
 describe("provider registry", () => {
   test("parses provider prefixes", () => {
@@ -226,12 +233,19 @@ describe("provider registry", () => {
     }
   })
 
-  test("lists only installed Ollama models and rejects stale model ids", async () => {
+  test("lists only installed, tool-capable Ollama models and rejects stale model ids", async () => {
     const server = Bun.serve({
       port: 0,
-      fetch(request) {
-        if (new URL(request.url).pathname !== "/api/tags") return new Response("not found", { status: 404 })
-        return Response.json({ models: [{ name: "local-coder:latest", details: { context_length: 32768 } }] })
+      async fetch(request) {
+        const pathname = new URL(request.url).pathname
+        if (pathname === "/api/tags") {
+          return Response.json({ models: [{ name: "qwen2.5-coder:32b", details: { context_length: 32768 } }] })
+        }
+        if (pathname === "/api/show") {
+          await request.json()
+          return Response.json({ capabilities: ["completion", "tools"] })
+        }
+        return new Response("not found", { status: 404 })
       },
     })
     try {
@@ -239,21 +253,32 @@ describe("provider registry", () => {
       config.providers.ollama = { enabled: true, baseURL: server.url.toString().replace(/\/$/, "") }
       const models = await listModels(config)
       expect(models.filter((model) => model.provider === "ollama").map((model) => model.id)).toEqual([
-        "ollama:local-coder:latest",
+        "ollama:qwen2.5-coder:32b",
       ])
-      expect(models.some((model) => model.provider === "ollama" && model.id.includes("qwen2.5-coder"))).toBe(false)
-      expect(await unavailableReason("ollama:local-coder:latest", config)).toBeUndefined()
-      expect(await unavailableReason("ollama:qwen2.5-coder", config)).toContain("not installed")
+      expect(models.some((model) => model.id === "ollama:local-coder:latest")).toBe(false)
+      expect(await unavailableReason("ollama:qwen2.5-coder:32b", config)).toBeUndefined()
+      expect(await unavailableReason("ollama:qwen2.5-coder:1.5b", config)).toContain("not in the curated catalog")
     } finally {
       server.stop(true)
     }
   })
 
-  test("does not advertise models for an unreachable Lavocode gateway", async () => {
+  test("marks an unreachable Lavocode gateway unavailable instead of hiding it", async () => {
     const config = defaultConfig()
     config.gatewayURL = "http://127.0.0.1:1"
-    expect((await listModels(config)).some((model) => model.provider === "lavocode")).toBe(false)
+    const models = await listModels(config)
+    const gateway = models.find((model) => model.id === "lavocode/free-default")
+    expect(gateway?.status).toBe("unavailable")
     expect(await unavailableReason("lavocode/free-default", config)).toContain("unreachable")
+  })
+
+  test("advertises only the curated catalog with Big Pickle first", async () => {
+    const models = await listModels(defaultConfig())
+    expect(models.find((model) => model.id === "opencode:big-pickle")?.status).toBeDefined()
+    expect(models[0]?.id).toBe("opencode:big-pickle")
+    expect(models.length).toBeLessThan(20)
+    expect(models.some((model) => model.id === "openrouter:google/gemini-2.0-flash-001")).toBe(false)
+    expect(models.some((model) => model.id === "gemini:gemini-2.5-flash")).toBe(true)
   })
 
   test("verifies connection details before accepting them", async () => {
@@ -270,7 +295,7 @@ describe("provider registry", () => {
       const baseURL = server.url.toString().replace(/\/$/, "")
       const ok = await checkConnection(config, { provider: "lavocode", baseURL })
       expect(ok.ok).toBe(true)
-      expect(ok.models.some((model) => model.id === "lavocode:verified-model")).toBe(true)
+      expect(ok.models.some((model) => model.id === "lavocode/free-default" && model.status === "ready")).toBe(true)
       const bad = await checkConnection(config, { provider: "lavocode", baseURL: "http://127.0.0.1:1" })
       expect(bad.ok).toBe(false)
       expect(bad.message).toContain("unreachable")
@@ -336,6 +361,65 @@ describe("provider registry", () => {
       expect(chunks.filter((chunk) => chunk.type === "usage")).toHaveLength(1)
       expect(chunks).toContainEqual({ type: "finish", reason: "stop" })
     } finally {
+      server.stop(true)
+    }
+  })
+
+  test("streams Big Pickle through the local OpenCode service API", async () => {
+    const server = Bun.serve({
+      port: 0,
+      fetch(request) {
+        const url = new URL(request.url)
+        if (!request.headers.get("authorization")?.startsWith("Basic ")) {
+          return new Response("unauthorized", { status: 401 })
+        }
+        if (url.pathname === "/api/config") return Response.json({})
+        if (url.pathname === "/api/session" && request.method === "POST") {
+          return Response.json({ data: { id: "ses_test" } })
+        }
+        if (url.pathname === "/api/session/ses_test/model") return new Response(null, { status: 204 })
+        if (url.pathname === "/api/event") {
+          const body = [
+            `data: ${JSON.stringify({ type: "session.text.delta", data: { sessionID: "ses_test", delta: "HI" } })}`,
+            "",
+            `data: ${JSON.stringify({ type: "session.execution.succeeded", data: { sessionID: "ses_test" } })}`,
+            "",
+          ].join("\n")
+          return new Response(body, { headers: { "content-type": "text/event-stream" } })
+        }
+        if (url.pathname === "/api/session/ses_test/prompt") return Response.json({ data: {} })
+        if (url.pathname === "/api/session/ses_test/interrupt") return Response.json({ ok: true })
+        if (url.pathname === "/api/session/ses_test") return Response.json({ ok: true })
+        return new Response("not found", { status: 404 })
+      },
+    })
+    const previousURL = process.env.OPENCODE_SERVICE_URL
+    const previousPassword = process.env.OPENCODE_SERVICE_PASSWORD
+    process.env.OPENCODE_SERVICE_URL = server.url.toString().replace(/\/$/, "")
+    process.env.OPENCODE_SERVICE_PASSWORD = "test-password"
+    clearModelCache()
+    try {
+      const chunks: StreamChunk[] = []
+      for await (const chunk of streamModel(
+        {
+          modelId: "opencode:big-pickle",
+          system: "system",
+          messages: [{ role: "user", content: [{ type: "text", text: "Reply with exactly: HI" }] }],
+          tools: [],
+        },
+        defaultConfig(),
+      )) {
+        chunks.push(chunk)
+      }
+      expect(chunks.some((chunk) => chunk.type === "text.delta" && chunk.text === "HI")).toBe(true)
+      expect(chunks.some((chunk) => chunk.type === "finish" && chunk.reason === "stop")).toBe(true)
+      expect(chunks.some((chunk) => chunk.type === "error")).toBe(false)
+    } finally {
+      if (previousURL === undefined) delete process.env.OPENCODE_SERVICE_URL
+      else process.env.OPENCODE_SERVICE_URL = previousURL
+      if (previousPassword === undefined) delete process.env.OPENCODE_SERVICE_PASSWORD
+      else process.env.OPENCODE_SERVICE_PASSWORD = previousPassword
+      clearModelCache()
       server.stop(true)
     }
   })

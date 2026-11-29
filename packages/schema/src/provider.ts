@@ -9,6 +9,8 @@ export const ModelInfo = z.object({
   tools: z.boolean().default(true),
   reasoning: z.boolean().default(false),
   costTier: z.enum(["free", "paid", "local"]).default("free"),
+  status: z.enum(["ready", "unconfigured", "unavailable"]).optional(),
+  statusMessage: z.string().optional(),
 })
 export type ModelInfo = z.infer<typeof ModelInfo>
 

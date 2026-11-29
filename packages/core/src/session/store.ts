@@ -195,7 +195,7 @@ export class SessionStore {
       agentId: options.agentId ?? "build",
       mode: options.mode ?? "build",
       status: "idle",
-      modelId: options.modelId ?? "lavocode/free-default",
+      modelId: options.modelId ?? "opencode:big-pickle",
       createdAt: now,
       updatedAt: now,
     }

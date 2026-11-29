@@ -1,18 +1,16 @@
-import { Database } from "bun:sqlite"
-import { existsSync } from "node:fs"
-import { homedir } from "node:os"
-import { join } from "node:path"
 import type { Config, ModelInfo, ProviderId, StreamChunk, StreamInput } from "@lavocode/schema"
 import { withTimeoutSignal, streamTimeoutMs } from "./abort.js"
 import { anthropic } from "./anthropic.js"
-import { catalogFor, MODEL_CATALOG } from "./catalog.js"
+import { catalogFor, isCuratedModel, MODEL_CATALOG } from "./catalog.js"
 import { gemini } from "./gemini.js"
+import { clearOpenCodeServiceCache, opencodeServiceStatus, streamOpenCodeService } from "./opencode-service.js"
 import { ollama } from "./ollama.js"
 import { openAICompatible } from "./openai-compatible.js"
 import type { Provider, ProviderContext } from "./types.js"
 
 const MODEL_FETCH_TIMEOUT_MS = 1200
 const CONNECTION_TIMEOUT_MS = 2000
+const READINESS_TTL_MS = 5_000
 
 export type ConnectionInput = {
   provider: ProviderId
@@ -24,6 +22,11 @@ export type ConnectionCheck = {
   ok: boolean
   message: string
   models: ModelInfo[]
+}
+
+type Readiness = {
+  status: "ready" | "unconfigured" | "unavailable"
+  message: string
 }
 
 export function parseModel(modelId: string): { provider: ProviderId; model: string } {
@@ -41,184 +44,128 @@ function dedupe(models: ModelInfo[]): ModelInfo[] {
   })
 }
 
-function canonicalModelId(provider: ProviderId, modelId: string): string {
-  const known = MODEL_CATALOG.find(
-    (model) =>
-      model.provider === provider &&
-      (model.id === modelId || model.id === `${provider}:${modelId}` || model.id === `${provider}/${modelId}`),
+function sortCurated(models: ModelInfo[]): ModelInfo[] {
+  const order = new Map(MODEL_CATALOG.map((model, index) => [model.id, index]))
+  return [...models].sort(
+    (a, b) => (order.get(a.id) ?? Number.MAX_SAFE_INTEGER) - (order.get(b.id) ?? Number.MAX_SAFE_INTEGER),
   )
-  return known?.id ?? `${provider}:${modelId}`
 }
 
-function friendlyModelName(provider: ProviderId, modelId: string): string {
-  const known = MODEL_CATALOG.find(
-    (model) =>
-      model.provider === provider &&
-      (model.id === modelId || model.id === `${provider}:${modelId}` || model.id === `${provider}/${modelId}`),
-  )
-  return known?.name ?? modelId
+const readinessCache = new Map<string, { at: number; value: Readiness }>()
+
+async function cachedReadiness(key: string, compute: () => Promise<Readiness>): Promise<Readiness> {
+  const cached = readinessCache.get(key)
+  if (cached && Date.now() - cached.at < READINESS_TTL_MS) return cached.value
+  const value = await compute()
+  readinessCache.set(key, { at: Date.now(), value })
+  return value
 }
 
-function fromOpenAIModels(provider: ProviderId, models: Array<{ id: string; context_length?: number }>): ModelInfo[] {
-  return models
-    .filter((model) => typeof model.id === "string" && model.id.length > 0)
-    .map((model) => ({
-      id: canonicalModelId(provider, model.id),
-      provider,
-      name: friendlyModelName(provider, model.id),
-      contextWindow: model.context_length ?? 128000,
-      tools: true,
-      reasoning: false,
-      costTier: provider === "lavocode" ? "free" : "paid",
-    }))
-}
-
-async function fetchModels(response: Response): Promise<Array<{ id: string; context_length?: number }>> {
-  const payload = (await response.json()) as { data?: Array<{ id: string; context_length?: number }> }
-  return payload.data ?? []
-}
-
-type OpenCodeModelMeta = { recommendedApi?: string; baseURL?: string; reasoningField?: string }
-const opencodeMeta = new Map<string, OpenCodeModelMeta>()
-let opencodeCatalogCache: { at: number; models: ModelInfo[] } | undefined
-const OPENCODE_CATALOG_TTL_MS = 60_000
-
-function opencodeDbPath(): string {
-  const xdg = process.env.XDG_DATA_HOME
-  if (xdg) return join(xdg, "opencode", "opencode.db")
-  return join(homedir(), ".local", "share", "opencode", "opencode.db")
-}
-
-function opencodeApiKey(config: Config): string | undefined {
-  return config.providers.opencode?.apiKey || process.env.OPENCODE_API_KEY || undefined
-}
-
-function opencodeHeaders(config: Config, sessionID?: string): Record<string, string> {
-  const key = opencodeApiKey(config)
-  const headers: Record<string, string> = {
-    "User-Agent": "opencode/lavocode",
-    "x-opencode-client": "lavocode",
+function unconfiguredReadiness(provider: ProviderId): Readiness {
+  return {
+    status: "unconfigured",
+    message: `No API key configured for ${provider}. Run /connect ${provider} <api-key>.`,
   }
-  if (sessionID) {
-    headers["x-opencode-session-id"] = sessionID
-    headers["x-opencode-session"] = sessionID
-    headers["x-opencode-request"] = sessionID
-  }
-  if (key) headers.authorization = `Bearer ${key}`
-  return headers
 }
 
-function loadOpenCodeCatalog(): ModelInfo[] {
-  const now = Date.now()
-  if (opencodeCatalogCache && now - opencodeCatalogCache.at < OPENCODE_CATALOG_TTL_MS) {
-    return opencodeCatalogCache.models
+async function readinessFor(provider: ProviderId, config: Config): Promise<Readiness> {
+  if (config.providers[provider]?.enabled === false) {
+    return { status: "unavailable", message: `Provider ${provider} is disabled in configuration.` }
   }
-  const dbPath = opencodeDbPath()
-  if (!existsSync(dbPath)) {
-    opencodeCatalogCache = { at: now, models: [] }
-    return []
-  }
-  try {
-    const db = new Database(dbPath, { readonly: true })
-    try {
-      const row = db.query("SELECT value FROM kv WHERE key = ?").get("models-dev:v2:catalog") as
-        | { value: string }
-        | undefined
-      if (!row?.value) {
-        opencodeCatalogCache = { at: now, models: [] }
-        return []
-      }
-      const data = JSON.parse(row.value) as { body?: string }
-      const body = typeof data.body === "string" ? JSON.parse(data.body) : data.body
-      const prov = (body as any)?.opencode
-      const models = (prov?.models ?? {}) as Record<string, any>
-      const out: ModelInfo[] = []
-      for (const [id, m] of Object.entries(models)) {
-        if (m?.type !== "chat") continue
-        const rec = m.recommended_api as string | undefined
-        const recApi = rec ? m.api?.[rec] : undefined
-        const baseURL = typeof recApi?.base_url === "string" ? recApi.base_url : undefined
-        const reasoningField = recApi?.compatibility?.reasoning_field as string | undefined
-        opencodeMeta.set(`opencode:${id}`, { recommendedApi: rec, baseURL, reasoningField })
-        const caps = m.capabilities ?? {}
-        const limit = m.limit ?? {}
-        const textCost = m.cost?.text ?? {}
-        const inputPrice = Number(textCost?.input?.price ?? 0)
-        const outputPrice = Number(textCost?.output?.price ?? 0)
-        const free = inputPrice === 0 && outputPrice === 0
-        out.push({
-          id: `opencode:${id}`,
-          provider: "opencode",
-          name: typeof m.name === "string" ? m.name : id,
-          contextWindow: Number(limit.context ?? 128000),
-          tools: Boolean(caps?.tools?.supported ?? true),
-          reasoning: Boolean(caps?.reasoning?.supported ?? false),
-          costTier: free ? "free" : "paid",
+  if (provider === "opencode") return opencodeServiceStatus()
+  if (provider === "lavocode") {
+    const gateway = config.gatewayURL.replace(/\/$/, "")
+    return cachedReadiness(`lavocode:${gateway}`, async () => {
+      try {
+        const response = await fetch(`${gateway}/v1/models`, {
+          signal: AbortSignal.timeout(MODEL_FETCH_TIMEOUT_MS),
         })
+        return response.ok
+          ? { status: "ready", message: "Lavocode gateway ready" }
+          : {
+              status: "unavailable",
+              message: `Lavocode gateway at ${gateway} is unreachable (HTTP ${response.status}).`,
+            }
+      } catch {
+        return {
+          status: "unavailable",
+          message: `Lavocode gateway at ${gateway} is unreachable. Run /connect lavocode <url>.`,
+        }
       }
-      opencodeCatalogCache = { at: now, models: out }
-      return out
-    } finally {
-      db.close()
-    }
-  } catch {
-    opencodeCatalogCache = { at: now, models: [] }
-    return []
+    })
   }
+  return config.providers[provider]?.apiKey
+    ? { status: "ready", message: `${provider} API key configured` }
+    : unconfiguredReadiness(provider)
+}
+
+function withStatus(models: ModelInfo[], readiness: Readiness): ModelInfo[] {
+  return models.map((model) => ({ ...model, status: readiness.status, statusMessage: readiness.message }))
+}
+
+type OllamaInstall = {
+  name: string
+  contextWindow: number
+}
+
+async function inspectOllama(config: Config): Promise<{ reachable: boolean; models: ModelInfo[] }> {
+  const baseURL = ollamaBaseURL(config)
+  try {
+    const response = await fetch(`${baseURL}/api/tags`, { signal: AbortSignal.timeout(MODEL_FETCH_TIMEOUT_MS) })
+    if (!response.ok) return { reachable: false, models: [] }
+    const payload = (await response.json()) as {
+      models?: Array<{ name?: string; details?: { context_length?: number } }>
+    }
+    const installed = (payload.models ?? []).flatMap<OllamaInstall>((model) =>
+      typeof model.name === "string" && model.name.length > 0
+        ? [{ name: model.name, contextWindow: model.details?.context_length ?? 32768 }]
+        : [],
+    )
+    const curated = catalogFor("ollama")
+    const models: ModelInfo[] = []
+    for (const entry of installed) {
+      const template = curated.find((model) => model.id === `ollama:${entry.name}`)
+      if (!template) continue
+      try {
+        const detail = await fetch(`${baseURL}/api/show`, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ name: entry.name }),
+          signal: AbortSignal.timeout(MODEL_FETCH_TIMEOUT_MS),
+        })
+        if (!detail.ok) continue
+        const info = (await detail.json()) as { capabilities?: string[] }
+        if (!Array.isArray(info.capabilities) || !info.capabilities.includes("tools")) continue
+        models.push({
+          ...template,
+          contextWindow: entry.contextWindow,
+          status: "ready",
+          statusMessage: "Ollama model installed and tool-capable",
+        })
+      } catch {
+        continue
+      }
+    }
+    return { reachable: true, models }
+  } catch {
+    return { reachable: false, models: [] }
+  }
+}
+
+async function curatedModelsFor(provider: ProviderId, config: Config): Promise<ModelInfo[]> {
+  if (config.providers[provider]?.enabled === false) return []
+  if (provider === "ollama") return (await inspectOllama(config)).models
+  const template = catalogFor(provider)
+  if (template.length === 0) return []
+  return withStatus(template, await readinessFor(provider, config))
 }
 
 const openAICompatibleProvider = (id: ProviderId, baseURL: (config: Config) => string): Provider => ({
   id,
   async listModels(config) {
-    const apiKey = config.providers[id]?.apiKey || (id === "opencode" ? opencodeApiKey(config) : undefined)
-    if (!apiKey && id !== "lavocode" && id !== "opencode") return []
-    if (id === "opencode") {
-      const local = loadOpenCodeCatalog()
-      const url = `${baseURL(config).replace(/\/$/, "")}/models`
-      const headers = opencodeHeaders(config)
-      try {
-        const response = await fetch(url, { headers, signal: AbortSignal.timeout(MODEL_FETCH_TIMEOUT_MS) })
-        if (!response.ok) return dedupe([...local, ...catalogFor("opencode")])
-        const dynamic = fromOpenAIModels("opencode", await fetchModels(response))
-        // prefer local OpenCode catalog metadata, then static catalog, then dynamic
-        return dedupe([...local, ...catalogFor("opencode"), ...dynamic])
-      } catch {
-        return dedupe([...local, ...catalogFor("opencode")])
-      }
-    }
-    const url = `${baseURL(config).replace(/\/$/, "")}/models`
-    const headers: Record<string, string> = apiKey ? { authorization: `Bearer ${apiKey}` } : {}
-    try {
-      const response = await fetch(url, { headers, signal: AbortSignal.timeout(MODEL_FETCH_TIMEOUT_MS) })
-      // A reachable gateway without a models endpoint can still serve the known
-      // catalog. A gateway that cannot be reached at all must not advertise models.
-      if (!response.ok) return id === "lavocode" ? catalogFor(id) : []
-      const dynamic = fromOpenAIModels(id, await fetchModels(response))
-      if (id !== "lavocode") return dynamic
-      return dedupe([...catalogFor(id), ...dynamic])
-    } catch {
-      return []
-    }
+    return curatedModelsFor(id, config)
   },
   stream(model, input, config, signal) {
-    if (id === "opencode") {
-      const meta = opencodeMeta.get(input.modelId) ?? opencodeMeta.get(`opencode:${model}`)
-      const api = meta?.recommendedApi ?? "chat-completions"
-      const key = opencodeApiKey(config)
-      const base = meta?.baseURL ?? baseURL(config)
-      const ctx = contextFor("opencode", model, input, config, base, key, signal)
-      ctx.headers = opencodeHeaders(config)
-      if (api === "messages") return anthropic(ctx)
-      if (api !== "chat-completions") {
-        return (async function* () {
-          yield {
-            type: "error" as const,
-            message: `OpenCode model ${input.modelId} uses ${api} API, which is not yet supported in Lavocode.`,
-          }
-        })()
-      }
-      return openAICompatible(ctx)
-    }
     return openAICompatible(contextFor(id, model, input, config, baseURL(config), config.providers[id]?.apiKey, signal))
   },
 })
@@ -237,82 +184,23 @@ function contextFor(
 
 const openAIBaseURLs: Partial<Record<ProviderId, (config: Config) => string>> = {
   lavocode: (config) => `${config.gatewayURL}/v1`,
-  opencode: () => "https://opencode.ai/inference/openai/v1",
   openrouter: () => "https://openrouter.ai/api/v1",
   groq: () => "https://api.groq.com/openai/v1",
   openai: () => "https://api.openai.com/v1",
 }
 
 const providers: Record<ProviderId, Provider> = {
-  lavocode: openAICompatibleProvider("lavocode", (config) => `${config.gatewayURL}/v1`),
-  opencode: openAICompatibleProvider("opencode", () => "https://opencode.ai/inference/openai/v1"),
-  openrouter: openAICompatibleProvider("openrouter", () => "https://openrouter.ai/api/v1"),
-  groq: openAICompatibleProvider("groq", () => "https://api.groq.com/openai/v1"),
-  openai: openAICompatibleProvider("openai", () => "https://api.openai.com/v1"),
-  gemini: {
-    id: "gemini",
+  opencode: {
+    id: "opencode",
     async listModels(config) {
-      const apiKey = config.providers.gemini?.apiKey
-      if (!apiKey) return []
-      const url = `https://generativelanguage.googleapis.com/v1beta/models?key=${encodeURIComponent(apiKey)}`
-      try {
-        const response = await fetch(url, { signal: AbortSignal.timeout(MODEL_FETCH_TIMEOUT_MS) })
-        if (!response.ok) return []
-        const payload = (await response.json()) as { models?: Array<{ name?: string }> }
-        return (payload.models ?? [])
-          .map((model) => model.name?.replace(/^models\//, ""))
-          .filter((model): model is string => Boolean(model))
-          .map((modelId) => ({
-            id: canonicalModelId("gemini", modelId),
-            provider: "gemini" as const,
-            name: friendlyModelName("gemini", modelId),
-            contextWindow: 1048576,
-            tools: true,
-            reasoning: false,
-            costTier: "free" as const,
-          }))
-      } catch {
-        return []
-      }
+      return curatedModelsFor("opencode", config)
     },
-    stream(model, input, config, signal) {
-      return gemini(
-        contextFor(
-          "gemini",
-          model,
-          input,
-          config,
-          "https://generativelanguage.googleapis.com",
-          config.providers.gemini?.apiKey,
-          signal,
-        ),
-      )
-    },
+    stream: streamOpenCodeService,
   },
   anthropic: {
     id: "anthropic",
     async listModels(config) {
-      const apiKey = config.providers.anthropic?.apiKey
-      if (!apiKey) return []
-      try {
-        const response = await fetch("https://api.anthropic.com/v1/models", {
-          headers: { "x-api-key": apiKey, "anthropic-version": "2023-06-01" },
-          signal: AbortSignal.timeout(MODEL_FETCH_TIMEOUT_MS),
-        })
-        if (!response.ok) return []
-        const payload = (await response.json()) as { data?: Array<{ id: string }> }
-        return (payload.data ?? []).map((model) => ({
-          id: canonicalModelId("anthropic", model.id),
-          provider: "anthropic" as const,
-          name: friendlyModelName("anthropic", model.id),
-          contextWindow: 200000,
-          tools: true,
-          reasoning: true,
-          costTier: "paid" as const,
-        }))
-      } catch {
-        return []
-      }
+      return curatedModelsFor("anthropic", config)
     },
     stream(model, input, config, signal) {
       return anthropic(
@@ -328,37 +216,38 @@ const providers: Record<ProviderId, Provider> = {
       )
     },
   },
+  openai: openAICompatibleProvider("openai", () => "https://api.openai.com/v1"),
+  gemini: {
+    id: "gemini",
+    async listModels(config) {
+      return curatedModelsFor("gemini", config)
+    },
+    stream(model, input, config, signal) {
+      return gemini(
+        contextFor(
+          "gemini",
+          model,
+          input,
+          config,
+          "https://generativelanguage.googleapis.com",
+          config.providers.gemini?.apiKey,
+          signal,
+        ),
+      )
+    },
+  },
+  openrouter: openAICompatibleProvider("openrouter", () => "https://openrouter.ai/api/v1"),
+  groq: openAICompatibleProvider("groq", () => "https://api.groq.com/openai/v1"),
   ollama: {
     id: "ollama",
     async listModels(config) {
-      const baseURL = ollamaBaseURL(config)
-      try {
-        const response = await fetch(`${baseURL}/api/tags`, {
-          signal: AbortSignal.timeout(MODEL_FETCH_TIMEOUT_MS),
-        })
-        if (!response.ok) return []
-        const payload = (await response.json()) as {
-          models?: Array<{ name: string; details?: { context_length?: number } }>
-        }
-        return (payload.models ?? [])
-          .filter((model) => typeof model.name === "string" && model.name.length > 0)
-          .map((model) => ({
-            id: `ollama:${model.name}`,
-            provider: "ollama" as const,
-            name: model.name,
-            contextWindow: model.details?.context_length ?? 32768,
-            tools: true,
-            reasoning: false,
-            costTier: "local" as const,
-          }))
-      } catch {
-        return []
-      }
+      return curatedModelsFor("ollama", config)
     },
     stream(model, input, config, signal) {
       return ollama(contextFor("ollama", model, input, config, ollamaBaseURL(config), undefined, signal))
     },
   },
+  lavocode: openAICompatibleProvider("lavocode", (config) => `${config.gatewayURL}/v1`),
 }
 
 function ollamaBaseURL(config: Config): string {
@@ -376,6 +265,8 @@ const MODEL_CACHE_TTL_MS = 30_000
 function modelCacheKey(config: Config): string {
   return JSON.stringify({
     gatewayURL: config.gatewayURL,
+    opencodeServiceURL: process.env.OPENCODE_SERVICE_URL ?? "",
+    opencodeServicePasswordSet: Boolean(process.env.OPENCODE_SERVICE_PASSWORD),
     providers: Object.fromEntries(
       (Object.keys(providers) as ProviderId[]).map((id) => [
         id,
@@ -392,6 +283,8 @@ function modelCacheKey(config: Config): string {
 export function clearModelCache() {
   modelCache.clear()
   inflightModels.clear()
+  readinessCache.clear()
+  clearOpenCodeServiceCache()
 }
 
 export async function listModels(config: Config): Promise<ModelInfo[]> {
@@ -402,14 +295,9 @@ export async function listModels(config: Config): Promise<ModelInfo[]> {
   if (pending) return pending
   const task = (async () => {
     const groups = await Promise.all(
-      (Object.keys(providers) as ProviderId[]).map(async (id) => {
-        const setting = config.providers[id]
-        if (setting?.enabled === false) return []
-        if (id !== "lavocode" && id !== "ollama" && id !== "opencode" && !setting?.apiKey) return []
-        return providers[id].listModels(config)
-      }),
+      (Object.keys(providers) as ProviderId[]).map((provider) => providers[provider].listModels(config)),
     )
-    const models = dedupe(groups.flat())
+    const models = sortCurated(dedupe(groups.flat()))
     modelCache.set(key, { at: Date.now(), models })
     return models
   })().finally(() => {
@@ -419,53 +307,41 @@ export async function listModels(config: Config): Promise<ModelInfo[]> {
   return task
 }
 
+function curatedIdFor(provider: ProviderId, modelId: string, model: string): string | undefined {
+  const candidates = [modelId, `${provider}:${model}`, `${provider}/${model}`]
+  return candidates.find((candidate) => isCuratedModel(candidate))
+}
+
 export async function unavailableReason(modelId: string, config: Config): Promise<string | undefined> {
-  const { provider } = parseModel(modelId)
+  const { provider, model } = parseModel(modelId)
   const providerImpl = providers[provider]
   if (!providerImpl) {
     return `Unknown provider "${provider}". Run /models to choose an available model.`
   }
 
-  const setting = config.providers[provider]
-  if (setting?.enabled === false) {
+  if (config.providers[provider]?.enabled === false) {
     return `Provider ${provider} is disabled in configuration. Run /connect ${provider} to enable it.`
   }
 
-  if (provider === "lavocode") {
-    const baseURL = config.gatewayURL.replace(/\/$/, "")
-    if (!baseURL) return "Lavocode gateway is not configured. Run /connect lavocode <url>."
-    const models = await listModels(config)
-    if (models.some((item) => item.provider === "lavocode")) return undefined
-    return `Lavocode gateway at ${baseURL} is unreachable. Run /connect lavocode <url> or choose another provider with /models.`
+  const curated = curatedIdFor(provider, modelId, model)
+  if (!curated) {
+    return `Model "${modelId}" is not in the curated catalog. Run /models to choose a supported model.`
   }
 
   if (provider === "ollama") {
-    const baseURL = ollamaBaseURL(config)
-    let installed: string[]
-    try {
-      const response = await fetch(`${baseURL}/api/tags`, { signal: AbortSignal.timeout(MODEL_FETCH_TIMEOUT_MS) })
-      if (!response.ok) throw new Error(`HTTP ${response.status}`)
-      const payload = (await response.json()) as { models?: Array<{ name?: string }> }
-      installed = (payload.models ?? []).map((model) => model.name).filter((name): name is string => Boolean(name))
-    } catch {
+    const installed = await inspectOllama(config)
+    if (!installed.reachable) {
+      const baseURL = ollamaBaseURL(config)
       return `Ollama is unreachable at ${baseURL}. Start Ollama or run /connect ollama <base-url>.`
     }
-    const requested = modelId.startsWith("ollama:") ? modelId.slice("ollama:".length) : modelId
-    if (!installed.includes(requested) && !installed.includes(`${requested}:latest`)) {
-      return `Ollama model "${requested}" is not installed. Run /models to choose an installed model.`
+    if (!installed.models.some((item) => item.id === curated)) {
+      return `Ollama model "${model}" is not installed or not tool-capable. Run /models to choose an installed model.`
     }
     return undefined
   }
 
-  if (provider === "opencode") {
-    const models = await listModels(config)
-    if (models.some((item) => item.provider === "opencode")) return undefined
-    return "OpenCode provider is unreachable. Check your connection or run /connect opencode <api-key>."
-  }
-
-  if (!setting?.apiKey) {
-    return `No API key configured for ${provider}. Run /connect ${provider} <api-key>.`
-  }
+  const readiness = await readinessFor(provider, config)
+  if (readiness.status !== "ready") return readiness.message
   return undefined
 }
 
@@ -505,15 +381,8 @@ async function probeConnection(input: ConnectionInput, candidate: Config): Promi
         : { ok: false, message: `Ollama returned HTTP ${response.status}. Check the base URL and try again.` }
     }
     if (input.provider === "opencode") {
-      const url = `${base || "https://opencode.ai/inference/openai/v1"}/models`
-      const key = candidate.providers.opencode?.apiKey
-      const response = await fetch(url, {
-        headers: key ? { authorization: `Bearer ${key}` } : {},
-        signal: AbortSignal.timeout(CONNECTION_TIMEOUT_MS),
-      })
-      return response.ok
-        ? { ok: true, message: "OpenCode provider reachable" }
-        : { ok: false, message: `OpenCode provider returned HTTP ${response.status}. Check the connection or API key.` }
+      const status = await opencodeServiceStatus()
+      return { ok: status.status === "ready", message: status.message }
     }
     if (input.provider === "gemini") {
       const apiKey = candidate.providers.gemini?.apiKey ?? ""
@@ -562,7 +431,13 @@ async function probeConnection(input: ConnectionInput, candidate: Config): Promi
 
 export async function checkConnection(config: Config, input: ConnectionInput): Promise<ConnectionCheck> {
   const candidate = candidateConfig(config, input)
-  if (input.apiKey || input.baseURL) {
+  const needsProbe =
+    Boolean(input.apiKey) ||
+    Boolean(input.baseURL) ||
+    input.provider === "opencode" ||
+    input.provider === "ollama" ||
+    input.provider === "lavocode"
+  if (needsProbe) {
     const probe = await probeConnection(input, candidate)
     if (!probe.ok) return { ok: false, message: probe.message, models: [] }
     return { ok: true, message: probe.message, models: await listModels(candidate) }
@@ -577,6 +452,9 @@ function streamErrorMessage(provider: ProviderId, config: Config, message: strin
   }
   if (provider === "ollama") {
     return `Ollama is unreachable at ${ollamaBaseURL(config)}. Start Ollama or run /connect ollama <base-url>.`
+  }
+  if (provider === "opencode") {
+    return "OpenCode service is unreachable. Start OpenCode with `opencode serve`, then try again."
   }
   return `${provider} is unreachable. Check the API key or base URL with /connect ${provider}. ${message}`
 }

@@ -18,7 +18,7 @@ const session: Session = {
   agentId: "build",
   mode: "build",
   status: "idle",
-  modelId: "lavocode/free-default",
+  modelId: "opencode:big-pickle",
   createdAt: 1,
   updatedAt: 1,
 }

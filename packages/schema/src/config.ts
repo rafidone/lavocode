@@ -34,7 +34,7 @@ export type PermissionConfig = z.infer<typeof PermissionConfig>
 export const Config = z.object({
   $schema: z.string().optional(),
   version: z.literal(1).default(1),
-  defaultModel: z.string().default("lavocode/free-default"),
+  defaultModel: z.string().default("opencode:big-pickle"),
   theme: z.string().default("lavocode-mono"),
   telemetry: z.boolean().default(false),
   installId: z.string().optional(),

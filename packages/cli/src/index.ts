@@ -224,7 +224,9 @@ async function commandModels() {
     }
     const width = Math.max(...models.map((model) => model.id.length))
     for (const model of models) {
-      console.log(`${model.id.padEnd(width)}  ${model.name}  [${model.costTier}]`)
+      const status = model.status ?? "unknown"
+      const message = model.statusMessage && status !== "ready" ? ` - ${model.statusMessage}` : ""
+      console.log(`${model.id.padEnd(width)}  ${model.name}  [${model.costTier}] [${status}]${message}`)
     }
   })
 }
@@ -233,12 +235,14 @@ async function commandConnect(rest: string[]) {
   const provider = rest[0]
   const parsed = ProviderId.safeParse(provider)
   if (!parsed.success) {
-    console.error("Usage: lavocode connect <openrouter|gemini|groq|ollama|openai|anthropic|lavocode> <api-key>")
+    console.error(
+      "Usage: lavocode connect <opencode|lavocode|ollama|openrouter|gemini|groq|openai|anthropic> [api-key|url]",
+    )
     process.exitCode = 1
     return
   }
   let apiKey = rest[1]
-  if (!apiKey && parsed.data !== "lavocode" && parsed.data !== "ollama") {
+  if (!apiKey && !["lavocode", "ollama", "opencode"].includes(parsed.data)) {
     apiKey = await askSecret(`API key for ${parsed.data}: `)
   }
   await withConnection(process.cwd(), async ({ client }) => {
