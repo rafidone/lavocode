@@ -28,7 +28,7 @@ jobs:
             runner: windows-latest
     runs-on: ${{ matrix.runner }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: "1.4.5"
@@ -38,7 +38,7 @@ jobs:
         shell: bash
         run: LAVOCODE_TARGET=${{ matrix.target }} bun run binaries
       - name: Upload ${{ matrix.target }} binaries
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: ${{ matrix.target }}
           path: dist/binaries/${{ matrix.target }}/*
@@ -51,11 +51,11 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: "1.4.5"
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: "20"
           registry-url: "https://registry.npmjs.org"
@@ -70,7 +70,7 @@ jobs:
           fi
           echo "LAVOCODE_VERSION=${VERSION}" >> "$GITHUB_ENV"
       - name: Download built binaries
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           path: dist/binaries
       - name: Package and publish release
@@ -78,7 +78,7 @@ jobs:
         env:
           NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
       - name: Publish GitHub release
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3
         with:
           tag_name: v${{ env.LAVOCODE_VERSION }}
           target_commitish: ${{ github.sha }}
