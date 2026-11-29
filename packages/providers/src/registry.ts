@@ -328,6 +328,11 @@ export async function listModels(config: Config): Promise<ModelInfo[]> {
   return task
 }
 
+export async function listReadyModels(config: Config): Promise<ModelInfo[]> {
+  const models = await listModels(config)
+  return models.filter((model) => model.status === "ready")
+}
+
 function curatedIdFor(provider: ProviderId, modelId: string, model: string): string | undefined {
   const candidates = [modelId, `${provider}:${model}`, `${provider}/${model}`]
   return candidates.find((candidate) => isCuratedModel(candidate))
@@ -470,9 +475,9 @@ export async function checkConnection(config: Config, input: ConnectionInput): P
   if (needsProbe) {
     const probe = await probeConnection(input, candidate)
     if (!probe.ok) return { ok: false, message: probe.message, models: [] }
-    return { ok: true, message: probe.message, models: await listModels(candidate) }
+    return { ok: true, message: probe.message, models: await listReadyModels(candidate) }
   }
-  return { ok: true, message: `${input.provider} enabled`, models: await listModels(candidate) }
+  return { ok: true, message: `${input.provider} enabled`, models: await listReadyModels(candidate) }
 }
 
 function streamErrorMessage(provider: ProviderId, config: Config, message: string): string | undefined {

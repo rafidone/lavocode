@@ -314,6 +314,9 @@
                   "projectPath": {
                     "type": "string"
                   },
+                  "modelId": {
+                    "type": "string"
+                  },
                   "prompt": {
                     "type": "object",
                     "properties": {

@@ -40,6 +40,31 @@ const secondSession: Session = {
   updatedAt: 2,
 }
 
+const readyModels: ModelInfo[] = [
+  {
+    id: "opencode:big-pickle",
+    provider: "opencode",
+    name: "Big Pickle",
+    contextWindow: 200000,
+    tools: true,
+    reasoning: true,
+    costTier: "free",
+    status: "ready",
+    statusMessage: "OpenCode free model ready",
+  },
+  {
+    id: "opencode:deepseek-v4.1-flash-free",
+    provider: "opencode",
+    name: "DeepSeek V4.1 Flash Free",
+    contextWindow: 200000,
+    tools: true,
+    reasoning: true,
+    costTier: "free",
+    status: "ready",
+    statusMessage: "OpenCode free model ready",
+  },
+]
+
 async function* events(): AsyncGenerator<Event> {}
 
 async function answerPermission(): Promise<{ ok: boolean }> {
@@ -291,6 +316,65 @@ describe("App render smoke", () => {
       } finally {
         await setup.dispose()
       }
+    }
+  }, 30_000)
+
+  test("passes the active draft model into lazy session creation and the first prompt", async () => {
+    let createdInput: Parameters<TuiClient["createSession"]>[0] | undefined
+    const draftClient: TuiClient = {
+      ...client,
+      models: async () => readyModels,
+      createSession: async (input) => {
+        createdInput = input
+        return { ...session, id: "session-created", modelId: input.modelId ?? session.modelId }
+      },
+    }
+    const setup = await renderSetup({ draft: true, modelId: "opencode:big-pickle" }, 140, 30, draftClient)
+    try {
+      await setup.flush()
+      setup.mockInput.pressKeys(["hi"])
+      setup.mockInput.pressEnter()
+      await Bun.sleep(50)
+      await setup.flush()
+      expect(createdInput?.modelId).toBe("opencode:big-pickle")
+      expect(createdInput?.prompt?.modelId).toBe("opencode:big-pickle")
+      expect(setup.captureCharFrame()).toContain("big-pickle")
+    } finally {
+      await setup.dispose()
+    }
+  }, 30_000)
+
+  test("persists a home-screen model switch before any session exists", async () => {
+    let savedDefaultModel: string | undefined
+    const switchingClient: TuiClient = {
+      ...client,
+      models: async () => readyModels,
+      getConfig: async () => ({ ...defaultConfig(), defaultModel: "opencode:deepseek-v4.1-flash-free" }),
+      putConfig: async (config) => {
+        savedDefaultModel = config.defaultModel
+        return config
+      },
+    }
+    const setup = await renderSetup(
+      {
+        draft: true,
+        modelId: "opencode:deepseek-v4.1-flash-free",
+        overlay: { kind: "models" },
+        options: [{ label: "Big Pickle", value: "opencode:big-pickle", section: "Models" }],
+      },
+      140,
+      30,
+      switchingClient,
+    )
+    try {
+      await setup.flush()
+      setup.mockInput.pressEnter()
+      await Bun.sleep(50)
+      await setup.flush()
+      expect(savedDefaultModel).toBe("opencode:big-pickle")
+      expect(setup.captureCharFrame()).toContain("Big Pickle")
+    } finally {
+      await setup.dispose()
     }
   }, 30_000)
 

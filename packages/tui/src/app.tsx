@@ -725,6 +725,7 @@ export function App(props: AppProps) {
   let leaderTimer: ReturnType<typeof setTimeout> | undefined
   let reconnectTimer: ReturnType<typeof setTimeout> | undefined
   let eventController: AbortController | undefined
+  let draftModelSelection = 0
 
   const wide = createMemo(() => dimensions().width >= 110)
   const showSidebar = createMemo(() => wide() && sidebarVisible())
@@ -1076,7 +1077,7 @@ export function App(props: AppProps) {
   const openModels = async () => {
     openOverlay({ kind: "models" }, [{ label: "Loading models…", value: "", section: "Models" }])
     try {
-      const models = await props.client.models()
+      const models = (await props.client.models()).filter((model) => model.status === "ready")
       setModelsCache(models)
       if (overlay()?.kind !== "models") return
       if (models.length === 0) {
@@ -1110,9 +1111,19 @@ export function App(props: AppProps) {
     if (!modelIdValue) return
     closeOverlay()
     if (isDraft()) {
+      const selection = ++draftModelSelection
       setModelId(modelIdValue)
       setSession({ ...session(), modelId: modelIdValue })
       setStatus(`Model: ${modelName(modelIdValue)}`)
+      void props.client
+        .getConfig()
+        .then(async (config) => {
+          if (selection === draftModelSelection) await props.client.putConfig({ ...config, defaultModel: modelIdValue })
+        })
+        .catch((error) => {
+          if (selection !== draftModelSelection) return
+          systemBlock(`Default model update failed: ${error instanceof Error ? error.message : String(error)}`, "error")
+        })
       return
     }
     try {
@@ -1284,8 +1295,9 @@ export function App(props: AppProps) {
 
   const ensureRealSession = async (): Promise<string> => {
     if (!isDraft()) return sessionId()
-    const created = await props.client.createSession({ projectPath: props.projectPath })
+    const created = await props.client.createSession({ projectPath: props.projectPath, modelId: modelId() })
     setSession(created)
+    setModelId(created.modelId)
     setIsDraft(false)
     setOpenSessionIds((current) => [created.id, ...current.filter((id) => id !== created.id)])
     setSessionsCache((current) => [created, ...current.filter((item) => item.id !== created.id)])
@@ -1725,9 +1737,11 @@ export function App(props: AppProps) {
       if (isDraft()) {
         const created = await props.client.createSession({
           projectPath: props.projectPath,
-          prompt: { text: promptTextValue, agentId: general ? "general" : agentId() },
+          modelId: modelId(),
+          prompt: { text: promptTextValue, agentId: general ? "general" : agentId(), modelId: modelId() },
         })
         setSession(created)
+        setModelId(created.modelId)
         setIsDraft(false)
         setOpenSessionIds((current) => [created.id, ...current.filter((id) => id !== created.id)])
         setSessionsCache((current) => [created, ...current.filter((item) => item.id !== created.id)])

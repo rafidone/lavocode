@@ -12,7 +12,7 @@ import {
   saveConfig,
   SessionStore,
 } from "@lavocode/core"
-import { checkConnection, listModels } from "@lavocode/providers"
+import { checkConnection, listReadyModels } from "@lavocode/providers"
 import {
   AgentInfo,
   AnswerInput,
@@ -302,10 +302,17 @@ export async function startService(options: ServiceOptions = {}): Promise<Lavoco
     if (matchPath(pathname, routes.sessionCreate.path) && method === routes.sessionCreate.method) {
       const input = CreateSessionInput.parse(await readJson(request))
       await ensureDirectory(resolve(input.projectPath))
-      const session = store.createSession(resolve(input.projectPath), { modelId: config.defaultModel })
+      const modelId = input.modelId ?? input.prompt?.modelId ?? config.defaultModel
+      const session = store.createSession(resolve(input.projectPath), { modelId })
       if (input.prompt) {
-        store.enqueue(newId("inb"), session.id, "prompt", input.prompt)
-        void runner.run(session.id, input.prompt as RunInput).catch((error) => {
+        const prompt: PromptInput = {
+          ...input.prompt,
+          sessionId: session.id,
+          projectPath: resolve(input.prompt.projectPath ?? input.projectPath),
+          modelId,
+        }
+        store.enqueue(newId("inb"), session.id, "prompt", prompt)
+        void runner.run(session.id, prompt as RunInput).catch((error) => {
           events.publish({
             type: "error.raised",
             sessionId: session.id,
@@ -423,7 +430,7 @@ export async function startService(options: ServiceOptions = {}): Promise<Lavoco
     }
 
     if (matchPath(pathname, routes.modelsList.path) && method === routes.modelsList.method) {
-      return json(await listModels(config))
+      return json(await listReadyModels(config))
     }
 
     if (matchPath(pathname, routes.agents.path) && method === routes.agents.method) {

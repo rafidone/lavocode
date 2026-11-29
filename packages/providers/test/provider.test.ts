@@ -7,6 +7,7 @@ import {
   checkConnection,
   clearModelCache,
   listModels,
+  listReadyModels,
   parseModel,
   streamModel,
   unavailableReason,
@@ -338,6 +339,54 @@ describe("provider registry", () => {
       expect(models.find((model) => model.id === "opencode:hy4-flash-free")?.status).toBe("unavailable")
       expect(await unavailableReason("opencode:seaglass-alpha-free", config)).toBeUndefined()
       expect(await unavailableReason("opencode:hy4-flash-free", config)).toContain("no longer offers")
+    } finally {
+      if (previousURL === undefined) delete process.env.OPENCODE_SERVICE_URL
+      else process.env.OPENCODE_SERVICE_URL = previousURL
+      if (previousPassword === undefined) delete process.env.OPENCODE_SERVICE_PASSWORD
+      else process.env.OPENCODE_SERVICE_PASSWORD = previousPassword
+      clearModelCache()
+      server.stop(true)
+    }
+  })
+
+  test("hides unconfigured and stale models from the ready list", async () => {
+    const server = Bun.serve({
+      port: 0,
+      fetch(request) {
+        if (new URL(request.url).pathname !== "/api/model") return new Response("not found", { status: 404 })
+        return Response.json({
+          data: ["big-pickle", "seaglass-alpha-free", "deepseek-v4.1-flash-free", "hy4-flash-free"].map((modelID) => ({
+            modelID,
+            providerID: "opencode",
+            status: "active",
+            enabled: true,
+            cost: [{ input: 0, output: 0 }],
+            capabilities: { tools: true },
+          })),
+        })
+      },
+    })
+    const previousURL = process.env.OPENCODE_SERVICE_URL
+    const previousPassword = process.env.OPENCODE_SERVICE_PASSWORD
+    process.env.OPENCODE_SERVICE_URL = server.url.toString().replace(/\/$/, "")
+    process.env.OPENCODE_SERVICE_PASSWORD = "test-password"
+    clearModelCache()
+    try {
+      const config = defaultConfig()
+      config.gatewayURL = "http://127.0.0.1:1"
+      for (const provider of ["lavocode", "anthropic", "openai", "gemini", "openrouter", "groq", "ollama"] as const) {
+        config.providers[provider] = { enabled: false }
+      }
+      config.providers.opencode = { enabled: true }
+      const ready = await listReadyModels(config)
+      expect(ready.map((model) => model.id)).toEqual([
+        "opencode:big-pickle",
+        "opencode:seaglass-alpha-free",
+        "opencode:deepseek-v4.1-flash-free",
+        "opencode:hy4-flash-free",
+      ])
+      expect(ready.every((model) => model.status === "ready")).toBe(true)
+      expect(ready.some((model) => model.statusMessage?.includes("No API key"))).toBe(false)
     } finally {
       if (previousURL === undefined) delete process.env.OPENCODE_SERVICE_URL
       else process.env.OPENCODE_SERVICE_URL = previousURL

@@ -3,6 +3,7 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { defaultConfig } from "@lavocode/schema"
+import { clearModelCache } from "@lavocode/providers"
 import { startService, type LavocodeService } from "../src/service.js"
 
 const previousHome = process.env.LAVOCODE_HOME
@@ -58,6 +59,73 @@ describe("local service", () => {
 
     await rm(projectPath, { recursive: true, force: true })
   })
+
+  test("serves only ready models and honors an explicit model on lazy session creation", async () => {
+    const modelServer = Bun.serve({
+      port: 0,
+      fetch(request) {
+        if (new URL(request.url).pathname !== "/api/model") return new Response("not found", { status: 404 })
+        return Response.json({
+          data: ["big-pickle", "seaglass-alpha-free", "deepseek-v4.1-flash-free", "hy4-flash-free"].map((modelID) => ({
+            modelID,
+            providerID: "opencode",
+            status: "active",
+            enabled: true,
+            cost: [{ input: 0, output: 0 }],
+            capabilities: { tools: true },
+          })),
+        })
+      },
+    })
+    const previousURL = process.env.OPENCODE_SERVICE_URL
+    const previousPassword = process.env.OPENCODE_SERVICE_PASSWORD
+    process.env.OPENCODE_SERVICE_URL = modelServer.url.toString().replace(/\/$/, "")
+    process.env.OPENCODE_SERVICE_PASSWORD = "test-password"
+    clearModelCache()
+    try {
+      home = await mkdtemp(join(tmpdir(), "lavocode-service-"))
+      process.env.LAVOCODE_HOME = home
+      const projectPath = await mkdtemp(join(tmpdir(), "lavocode-project-"))
+      projects.push(projectPath)
+      const config = defaultConfig()
+      config.gatewayURL = "http://127.0.0.1:1"
+      for (const provider of ["lavocode", "anthropic", "openai", "gemini", "openrouter", "groq", "ollama"] as const) {
+        config.providers[provider] = { enabled: false }
+      }
+      config.providers.opencode = { enabled: true }
+      service = await startService({ projectPath, config, token: "test-token", port: 0 })
+      const headers = { authorization: "Bearer test-token", "content-type": "application/json" }
+
+      const modelsResponse = await fetch(`${service.info.url}/models`, { headers })
+      expect(modelsResponse.status).toBe(200)
+      const models = (await modelsResponse.json()) as Array<{ id: string; status?: string; statusMessage?: string }>
+      expect(models.map((model) => model.id)).toEqual([
+        "opencode:big-pickle",
+        "opencode:seaglass-alpha-free",
+        "opencode:deepseek-v4.1-flash-free",
+        "opencode:hy4-flash-free",
+      ])
+      expect(models.every((model) => model.status === "ready")).toBe(true)
+      expect(models.some((model) => model.statusMessage?.includes("No API key"))).toBe(false)
+
+      const created = await fetch(`${service.info.url}/session`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ projectPath, modelId: "opencode:deepseek-v4.1-flash-free" }),
+      })
+      expect(created.status).toBe(201)
+      const createdSession = (await created.json()) as { id: string; modelId: string }
+      expect(createdSession.modelId).toBe("opencode:deepseek-v4.1-flash-free")
+      expect(service.store.getSession(createdSession.id)?.modelId).toBe("opencode:deepseek-v4.1-flash-free")
+    } finally {
+      if (previousURL === undefined) delete process.env.OPENCODE_SERVICE_URL
+      else process.env.OPENCODE_SERVICE_URL = previousURL
+      if (previousPassword === undefined) delete process.env.OPENCODE_SERVICE_PASSWORD
+      else process.env.OPENCODE_SERVICE_PASSWORD = previousPassword
+      clearModelCache()
+      modelServer.stop(true)
+    }
+  }, 30_000)
 
   test("supports model, permissions, export, and clear routes", async () => {
     home = await mkdtemp(join(tmpdir(), "lavocode-service-"))
