@@ -14,7 +14,6 @@ import {
   onAnimationTick,
   render,
   useKeyboard,
-  usePaste,
   useRenderer,
   useSelectionHandler,
   useTerminalDimensions,
@@ -38,6 +37,7 @@ import { LavocodeClient } from "@lavocode/client"
 import { formatElapsed, getTheme, themeNames, defaultThemeName, workingDots, type Theme } from "@lavocode/theme"
 import {
   createTuiClipboard,
+  normalizeClipboardText,
   normalizePasteBytes,
   readClipboardText,
   writeClipboardText,
@@ -743,6 +743,7 @@ export function App(props: AppProps) {
   const [historyIndex, setHistoryIndex] = createSignal(-1)
   const [leaderArmed, setLeaderArmed] = createSignal(false)
   const [sidebarVisible, setSidebarVisible] = createSignal(true)
+  const [toast, setToast] = createSignal<{ message: string; tone: "success" | "error" | "info" } | undefined>()
   const [sessionScopeAll, setSessionScopeAll] = createSignal(false)
   const [pendingDeleteSessionId, setPendingDeleteSessionId] = createSignal<string | undefined>()
   const [sessionsCache, setSessionsCache] = createSignal<Session[]>(props.initial?.sessions ?? [])
@@ -769,8 +770,8 @@ export function App(props: AppProps) {
   let eventController: AbortController | undefined
   let draftModelSelection = 0
   let pasteChain: Promise<void> = Promise.resolve()
-  let statusFlashTimer: ReturnType<typeof setTimeout> | undefined
-  let statusFlashToken = 0
+  let toastTimer: ReturnType<typeof setTimeout> | undefined
+  let promptPasteParts: Array<{ text: string; placeholder: string }> = []
 
   const wide = createMemo(() => dimensions().width >= 110)
   const showSidebar = createMemo(() => wide() && sidebarVisible())
@@ -903,32 +904,28 @@ export function App(props: AppProps) {
       status: tone === "error" ? "error" : "done",
     })
 
-  const baselineStatus = () => (busy() ? "Working" : "Ready")
-
-  const flashStatus = (message: string, durationMs = 1800) => {
-    const token = ++statusFlashToken
-    if (statusFlashTimer) clearTimeout(statusFlashTimer)
-    setStatus(message)
-    statusFlashTimer = setTimeout(() => {
-      if (token !== statusFlashToken) return
-      if (status() === message) setStatus(baselineStatus())
-      statusFlashTimer = undefined
+  const showToast = (message: string, tone: "success" | "error" | "info" = "info", durationMs = 2200) => {
+    if (toastTimer) clearTimeout(toastTimer)
+    setToast({ message, tone })
+    toastTimer = setTimeout(() => {
+      setToast((current) => (current?.message === message ? undefined : current))
+      toastTimer = undefined
     }, durationMs)
   }
 
   const reportClipboardError = (action: "Copy" | "Paste", error: unknown) => {
     systemBlock(`${action} failed: ${error instanceof Error ? error.message : String(error)}`, "error")
-    flashStatus("Clipboard unavailable")
+    showToast("Clipboard unavailable", "error")
   }
 
   const writeToClipboard = async (text: string, successMessage = "Copied to clipboard") => {
     if (!text) {
-      flashStatus("Nothing to copy")
+      showToast("Nothing to copy", "info")
       return
     }
     try {
       await writeClipboardText(clipboard, text)
-      flashStatus(successMessage)
+      showToast(successMessage, "success")
     } catch (error) {
       reportClipboardError("Copy", error)
     }
@@ -937,11 +934,11 @@ export function App(props: AppProps) {
   const copyLastAssistant = () => {
     const block = lastAssistant()
     if (!block) {
-      flashStatus("No assistant messages found")
+      showToast("No assistant messages found", "info")
       return
     }
     if (!block.text) {
-      flashStatus("No text content found in last assistant message")
+      showToast("No text content found in last assistant message", "info")
       return
     }
     void writeToClipboard(block.text, "Message copied to clipboard!")
@@ -968,7 +965,7 @@ export function App(props: AppProps) {
       void writeToClipboard(prompt)
       return
     }
-    flashStatus("Nothing to copy")
+    showToast("Nothing to copy", "info")
   }
 
   const finishPhase = () => {
@@ -1102,6 +1099,23 @@ export function App(props: AppProps) {
     }
   }
 
+  const clearPromptPastedParts = () => {
+    promptPasteParts = []
+  }
+
+  const expandPastedPromptText = (text: string) => {
+    if (promptPasteParts.length === 0) return text
+    let cursor = 0
+    let result = ""
+    for (const part of promptPasteParts) {
+      const index = text.indexOf(part.placeholder, cursor)
+      if (index === -1) continue
+      result += text.slice(cursor, index) + part.text
+      cursor = index + part.placeholder.length
+    }
+    return result + text.slice(cursor)
+  }
+
   const pasteTarget = () => {
     const current = overlay()
     if (current?.kind === "text" || current?.kind === "permission" || current?.kind === "confirm") return undefined
@@ -1109,28 +1123,44 @@ export function App(props: AppProps) {
     return promptRef ? "prompt" : undefined
   }
 
-  const insertPasteText = (text: string) => {
-    const target = pasteTarget()
+  const pastePromptText = (text: string) => {
+    if (!promptRef || !text) return false
+    const normalized = normalizeClipboardText(text)
+    if (!normalized) return false
+
+    const lineCount = (normalized.match(/\n/g)?.length ?? 0) + 1
+    const shouldCollapse = lineCount >= 3 || normalized.length > 150
+
+    if (shouldCollapse) {
+      const placeholder = `[Pasted ~${lineCount} lines]`
+      promptPasteParts.push({ text: normalized, placeholder })
+      promptRef.insertText(placeholder + " ")
+    } else {
+      promptRef.insertText(normalized)
+    }
+
+    lastPasteAt = Date.now()
+    const value = promptRef.plainText
+    setPromptText(value)
+    setMentions([])
+    if (status() === "Error" && value.length > 0) setStatus("Ready")
+    return true
+  }
+
+  const insertPasteText = (text: string, target = pasteTarget()) => {
     if (!text || !target) return false
     if (target === "overlay" && overlayInputRef) {
-      overlayInputRef.insertText(text)
+      const normalized = normalizeClipboardText(text)
+      if (!normalized) return false
+      overlayInputRef.insertText(normalized)
       setOverlayQuery(overlayInputRef.plainText)
       return true
     }
-    if (promptRef) {
-      promptRef.insertText(text)
-      lastPasteAt = Date.now()
-      const value = promptRef.plainText
-      setPromptText(value)
-      setMentions([])
-      if (status() === "Error" && value.length > 0) setStatus("Ready")
-      return true
-    }
+    if (target === "prompt") return pastePromptText(text)
     return false
   }
 
-  const pasteFromClipboard = () => {
-    const target = pasteTarget()
+  const pasteFromClipboard = (target = pasteTarget()) => {
     if (!target) return
     const snapshot = {
       sessionId: sessionId(),
@@ -1146,7 +1176,7 @@ export function App(props: AppProps) {
         if (snapshot.overlay !== overlay()?.kind) return
         if (target === "prompt" && snapshot.prompt !== promptRef?.plainText) return
         if (target === "overlay" && snapshot.input !== overlayInputRef?.plainText) return
-        insertPasteText(text)
+        insertPasteText(text, target)
       })
       .catch((error) => {
         reportClipboardError("Paste", error)
@@ -1155,10 +1185,10 @@ export function App(props: AppProps) {
     return queued
   }
 
-  const handlePasteEvent = (event: PasteEvent) => {
+  const handlePasteEvent = (event: PasteEvent, target = pasteTarget()) => {
     if (event.bytes.byteLength === 0) {
       event.preventDefault()
-      void pasteFromClipboard()
+      void pasteFromClipboard(target)
       return
     }
     const text = normalizePasteBytes(event.bytes)
@@ -1166,7 +1196,8 @@ export function App(props: AppProps) {
       event.preventDefault()
       return
     }
-    if (insertPasteText(text)) event.preventDefault()
+    event.preventDefault()
+    insertPasteText(text, target)
   }
 
   const finishRun = (finalStatus: "idle" | "error" | "interrupted" = "idle") => {
@@ -1211,6 +1242,8 @@ export function App(props: AppProps) {
     setBusy(false)
     setElapsed(0)
     setPromptText("")
+    clearPromptPastedParts()
+    promptRef?.setText("")
     setHistoryIndex(-1)
     resetRunState()
     void refreshSessions()
@@ -1243,6 +1276,7 @@ export function App(props: AppProps) {
     const value = promptRef.plainText
     const at = value.lastIndexOf("@")
     promptRef.setText(at < 0 ? `${value}@${selected} ` : `${value.slice(0, at)}@${selected} `)
+    clearPromptPastedParts()
     setPromptText(promptRef.plainText)
     setMentions([])
     promptRef.focus()
@@ -1848,6 +1882,7 @@ export function App(props: AppProps) {
         return
       case "/clear-prompt":
         promptRef?.setText("")
+        clearPromptPastedParts()
         setPromptText("")
         return
       case "/paste":
@@ -1870,7 +1905,7 @@ export function App(props: AppProps) {
   }
 
   const submitPrompt = async () => {
-    const value = promptRef?.plainText ?? ""
+    const value = expandPastedPromptText(promptRef?.plainText ?? "")
     if (mentions().length > 0 && insertMention()) return
     const text = value.trim()
     if (!text) return
@@ -1879,6 +1914,7 @@ export function App(props: AppProps) {
       return
     }
     promptRef?.setText("")
+    clearPromptPastedParts()
     setPromptText("")
     setMentions([])
 
@@ -1983,6 +2019,7 @@ export function App(props: AppProps) {
     setHistoryIndex(next)
     const value = history[next] ?? ""
     promptRef?.setText(value)
+    clearPromptPastedParts()
     setPromptText(value)
     return true
   }
@@ -2314,7 +2351,7 @@ export function App(props: AppProps) {
     eventController?.abort()
     if (leaderTimer) clearTimeout(leaderTimer)
     if (reconnectTimer) clearTimeout(reconnectTimer)
-    if (statusFlashTimer) clearTimeout(statusFlashTimer)
+    if (toastTimer) clearTimeout(toastTimer)
     void clipboard.dispose().catch(() => {})
   })
 
@@ -2341,7 +2378,12 @@ export function App(props: AppProps) {
       copyCurrentText()
       return
     }
-    if (key.ctrl && key.name === "v") {
+    if ((key.ctrl || key.meta || key.super) && !key.shift && key.name === "v") {
+      key.preventDefault()
+      void pasteFromClipboard()
+      return
+    }
+    if (key.option && key.name === "v") {
       key.preventDefault()
       void pasteFromClipboard()
       return
@@ -2410,6 +2452,7 @@ export function App(props: AppProps) {
     if (key.ctrl && key.name === "u") {
       key.preventDefault()
       promptRef?.setText("")
+      clearPromptPastedParts()
       setPromptText("")
       return
     }
@@ -2423,7 +2466,7 @@ export function App(props: AppProps) {
     }
     if (key.ctrl && key.name === "j") {
       key.preventDefault()
-      promptRef?.setText(`${promptRef?.plainText ?? ""}\n`)
+      promptRef?.insertText("\n")
       setPromptText(promptRef?.plainText ?? "")
       return
     }
@@ -2447,15 +2490,15 @@ export function App(props: AppProps) {
       key.preventDefault()
       // The textarea may have already inserted the slash; the palette owns it now.
       promptRef?.setText("")
+      clearPromptPastedParts()
       setPromptText("")
       openCommands("/")
     }
   })
 
-  usePaste(handlePasteEvent)
-
   useSelectionHandler((selection) => {
     if (selection.isDragging) return
+    if (Date.now() - lastPasteAt < 500) return
     const text = selection.getSelectedText()
     if (!text) return
     void writeToClipboard(text)
@@ -2576,7 +2619,7 @@ export function App(props: AppProps) {
 
   const Composer = (composerProps: { welcome?: boolean }) => {
     const width = () => (composerProps.welcome ? welcomeCardWidth() : cardWidth())
-    const inputHeight = () => (composerProps.welcome ? 1 : promptHeight())
+    const inputHeight = () => promptHeight()
     const welcomeHint = "shift+tab agents  ctrl+p commands"
     const welcomePath = () => truncateLeft(props.projectPath, Math.max(12, welcomeCardWidth() - welcomeHint.length - 4))
     return (
@@ -2609,13 +2652,16 @@ export function App(props: AppProps) {
               }
             }}
             onSubmit={() => void submitPrompt()}
-            onPaste={(_event: PasteEvent) => {
-              lastPasteAt = Date.now()
+            onPaste={(event: PasteEvent) => {
+              handlePasteEvent(event, "prompt")
             }}
             onContentChange={(value) => {
               const text = typeof value === "string" ? value : (promptRef?.plainText ?? "")
               const fromPaste = Date.now() - lastPasteAt < 1000
               if (fromPaste) lastPasteAt = 0
+              if (promptPasteParts.length > 0 && !promptPasteParts.some((part) => text.includes(part.placeholder))) {
+                clearPromptPastedParts()
+              }
               setPromptText(text)
               if (status() === "Error" && text.length > 0) setStatus("Ready")
               if (fromPaste) setMentions([])
@@ -2919,6 +2965,31 @@ export function App(props: AppProps) {
         )}
       </For>
 
+      <For each={one(toast())}>
+        {(currentToast) => {
+          const color =
+            currentToast.tone === "error" ? theme.error : currentToast.tone === "success" ? theme.success : theme.accent
+          const width = Math.min(Math.max(currentToast.message.length + 4, 24), Math.max(24, dimensions().width - 4))
+          return (
+            <box
+              position="absolute"
+              left={Math.max(1, dimensions().width - width - 2)}
+              top={Math.max(1, dimensions().height - 4)}
+              width={width}
+              height={3}
+              backgroundColor={theme.surfaceRaised}
+              border
+              borderColor={color}
+              paddingLeft={1}
+              paddingRight={1}
+              alignItems="center"
+            >
+              <text fg={color}>{currentToast.message}</text>
+            </box>
+          )
+        }}
+      </For>
+
       <box
         position="absolute"
         left={Math.max(1, dimensions().width - VERSION.length - 2)}
@@ -3060,6 +3131,9 @@ export function App(props: AppProps) {
                           if (current.kind === "themes") setOverlayIndex(0)
                         }}
                         onSubmit={() => selectCurrentOption()}
+                        onPaste={(event: PasteEvent) => {
+                          handlePasteEvent(event, "overlay")
+                        }}
                         onKeyDown={(key) => {
                           if (handleSwitcherKey(key)) return
                           if (key.name === "escape") {

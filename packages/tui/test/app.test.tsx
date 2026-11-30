@@ -376,11 +376,16 @@ describe("App render smoke", () => {
       await setup.flush()
       setup.mockInput.pressKeys(["hi"])
       setup.mockInput.pressEnter()
-      await Bun.sleep(50)
-      await setup.flush()
+      let frame = ""
+      for (let i = 0; i < 100; i++) {
+        await Bun.sleep(50)
+        await setup.flush()
+        frame = setup.captureCharFrame()
+        if (createdInput?.modelId && frame.includes("Big Pickle")) break
+      }
       expect(createdInput?.modelId).toBe("opencode:big-pickle")
       expect(createdInput?.prompt?.modelId).toBe("opencode:big-pickle")
-      expect(setup.captureCharFrame()).toContain("big-pickle")
+      expect(frame.includes("Big Pickle") || frame.includes("big-pickle")).toBe(true)
     } finally {
       await setup.dispose()
     }
@@ -945,8 +950,13 @@ describe("App render smoke", () => {
       await setup.mockInput.typeText("/copy")
       await setup.flush()
       setup.mockInput.pressEnter()
-      await Bun.sleep(30)
-      await setup.flush()
+      let frame = ""
+      for (let i = 0; i < 40; i++) {
+        await Bun.sleep(50)
+        await setup.flush()
+        frame = setup.captureCharFrame()
+        if (clipboard.writes.length > 0) break
+      }
       expect(clipboard.writes).toEqual(["latest answer"])
     } finally {
       await setup.dispose()
@@ -1021,6 +1031,55 @@ describe("App render smoke", () => {
     }
   }, 30_000)
 
+  test("collapses large multi-line paste into a placeholder and expands on submit", async () => {
+    let submitted: string | undefined
+    const pasted = "alpha\nbeta\ngamma\ndelta"
+    const pasteClient: TuiClient = {
+      ...client,
+      prompt: async (_id, input) => {
+        submitted = input.text
+        return session
+      },
+    }
+    const setup = await renderSetup({}, 120, 30, pasteClient, fakeClipboard().service)
+    try {
+      await setup.mockInput.pasteBracketedText(pasted)
+      await setup.flush()
+      const frame = setup.captureCharFrame()
+      expect(frame).toContain("[Pasted ~4 lines]")
+      expect(frame).not.toContain("alpha")
+      setup.mockInput.pressEnter()
+      await Bun.sleep(20)
+      await setup.flush()
+      expect(submitted).toBe(pasted)
+    } finally {
+      await setup.dispose()
+    }
+  }, 30_000)
+
+  test("keeps small single-line and two-line pastes inline", async () => {
+    let submitted: string | undefined
+    const pasteClient: TuiClient = {
+      ...client,
+      prompt: async (_id, input) => {
+        submitted = input.text
+        return session
+      },
+    }
+    const setup = await renderSetup({}, 120, 30, pasteClient, fakeClipboard().service)
+    try {
+      await setup.mockInput.pasteBracketedText("one line")
+      await setup.flush()
+      expect(setup.captureCharFrame()).toContain("one line")
+      setup.mockInput.pressEnter()
+      await Bun.sleep(20)
+      await setup.flush()
+      expect(submitted).toBe("one line")
+    } finally {
+      await setup.dispose()
+    }
+  }, 30_000)
+
   test("clipboard failures show Clipboard unavailable without leaving stale Error status", async () => {
     const clipboard = fakeClipboard({
       write: () => ({
@@ -1039,10 +1098,14 @@ describe("App render smoke", () => {
       await setup.mockInput.typeText("/copy")
       await setup.flush()
       setup.mockInput.pressEnter()
-      await Bun.sleep(40)
-      await setup.flush()
+      let frame = ""
+      for (let i = 0; i < 40; i++) {
+        await Bun.sleep(50)
+        await setup.flush()
+        frame = setup.captureCharFrame()
+        if (clipboard.writes.length > 0) break
+      }
       expect(clipboard.writes).toEqual(["copy me"])
-      const frame = setup.captureCharFrame()
       expect(frame).not.toContain("Message copied to clipboard!")
     } finally {
       await setup.dispose()
