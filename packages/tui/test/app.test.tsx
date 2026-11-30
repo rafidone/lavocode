@@ -950,11 +950,9 @@ describe("App render smoke", () => {
       await setup.mockInput.typeText("/copy")
       await setup.flush()
       setup.mockInput.pressEnter()
-      let frame = ""
       for (let i = 0; i < 40; i++) {
         await Bun.sleep(50)
         await setup.flush()
-        frame = setup.captureCharFrame()
         if (clipboard.writes.length > 0) break
       }
       expect(clipboard.writes).toEqual(["latest answer"])
