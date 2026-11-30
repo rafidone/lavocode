@@ -10,7 +10,15 @@ import {
   type SelectRenderable,
   type TextareaRenderable,
 } from "@opentui/core"
-import { onAnimationTick, render, useKeyboard, useTerminalDimensions } from "@opentui/solid"
+import {
+  onAnimationTick,
+  render,
+  useKeyboard,
+  usePaste,
+  useRenderer,
+  useSelectionHandler,
+  useTerminalDimensions,
+} from "@opentui/solid"
 import {
   newId,
   ProviderId,
@@ -28,6 +36,13 @@ import {
 } from "@lavocode/schema"
 import { LavocodeClient } from "@lavocode/client"
 import { formatElapsed, getTheme, themeNames, defaultThemeName, workingDots, type Theme } from "@lavocode/theme"
+import {
+  createTuiClipboard,
+  normalizePasteBytes,
+  readClipboardText,
+  writeClipboardText,
+  type ClipboardService,
+} from "./clipboard.js"
 
 let currentThemeValue: Theme = getTheme(defaultThemeName)
 const [themeVersion, setThemeVersion] = createSignal(0)
@@ -145,6 +160,7 @@ export type AppProps = {
   session: Session
   projectPath: string
   initial?: AppInitialState
+  clipboard?: ClipboardService
 }
 
 export type TuiOptions = {
@@ -579,6 +595,27 @@ const COMMANDS: Option[] = [
     section: "Prompt",
   },
   {
+    label: "Paste from clipboard",
+    value: "/paste",
+    hint: "ctrl+v",
+    description: "Insert system clipboard text into the prompt",
+    section: "Prompt",
+  },
+  {
+    label: "Copy last message",
+    value: "/copy",
+    hint: "ctrl+x y",
+    description: "Copy the latest assistant response to the clipboard",
+    section: "Clipboard",
+  },
+  {
+    label: "Copy selection",
+    value: "/copy-selection",
+    hint: "ctrl+x c",
+    description: "Copy the current selection, prompt, or open text view",
+    section: "Clipboard",
+  },
+  {
     label: "Shell command",
     value: "/shell",
     hint: "! in prompt",
@@ -662,6 +699,9 @@ Keybindings
   ctrl+x d               Permanently delete current session
   ctrl+d                 Delete selected session in /Switch session
   ctrl+x p/[ /]          Previous / next session
+  ctrl+x c               Copy selection · prompt · open text view
+  ctrl+x y               Copy last assistant message
+  ctrl+v                 Paste from clipboard
   ctrl+u         Clear prompt
   ctrl+c         Exit`
 
@@ -676,6 +716,8 @@ const PROMPT_KEY_BINDINGS: Array<{ name: string; action: "submit" | "newline"; s
 export function App(props: AppProps) {
   if (props.initial?.themeName) setActiveTheme(props.initial.themeName)
   const dimensions = useTerminalDimensions()
+  const renderer = useRenderer()
+  const clipboard = props.clipboard ?? createTuiClipboard(renderer)
   const [session, setSession] = createSignal(props.session)
   const sessionId = () => session().id
   const [isDraft, setIsDraft] = createSignal(props.initial?.draft ?? false)
@@ -726,6 +768,9 @@ export function App(props: AppProps) {
   let reconnectTimer: ReturnType<typeof setTimeout> | undefined
   let eventController: AbortController | undefined
   let draftModelSelection = 0
+  let pasteChain: Promise<void> = Promise.resolve()
+  let statusFlashTimer: ReturnType<typeof setTimeout> | undefined
+  let statusFlashToken = 0
 
   const wide = createMemo(() => dimensions().width >= 110)
   const showSidebar = createMemo(() => wide() && sidebarVisible())
@@ -858,6 +903,74 @@ export function App(props: AppProps) {
       status: tone === "error" ? "error" : "done",
     })
 
+  const baselineStatus = () => (busy() ? "Working" : "Ready")
+
+  const flashStatus = (message: string, durationMs = 1800) => {
+    const token = ++statusFlashToken
+    if (statusFlashTimer) clearTimeout(statusFlashTimer)
+    setStatus(message)
+    statusFlashTimer = setTimeout(() => {
+      if (token !== statusFlashToken) return
+      if (status() === message) setStatus(baselineStatus())
+      statusFlashTimer = undefined
+    }, durationMs)
+  }
+
+  const reportClipboardError = (action: "Copy" | "Paste", error: unknown) => {
+    systemBlock(`${action} failed: ${error instanceof Error ? error.message : String(error)}`, "error")
+    flashStatus("Clipboard unavailable")
+  }
+
+  const writeToClipboard = async (text: string, successMessage = "Copied to clipboard") => {
+    if (!text) {
+      flashStatus("Nothing to copy")
+      return
+    }
+    try {
+      await writeClipboardText(clipboard, text)
+      flashStatus(successMessage)
+    } catch (error) {
+      reportClipboardError("Copy", error)
+    }
+  }
+
+  const copyLastAssistant = () => {
+    const block = lastAssistant()
+    if (!block) {
+      flashStatus("No assistant messages found")
+      return
+    }
+    if (!block.text) {
+      flashStatus("No text content found in last assistant message")
+      return
+    }
+    void writeToClipboard(block.text, "Message copied to clipboard!")
+  }
+
+  const copyCurrentText = () => {
+    const current = overlay()
+    if (current?.kind === "text") {
+      void writeToClipboard(current.text)
+      return
+    }
+    const editorSelection = promptRef?.hasSelection() ? promptRef.getSelectedText() : ""
+    if (editorSelection) {
+      void writeToClipboard(editorSelection)
+      return
+    }
+    const mouseSelection = renderer.getSelection()?.getSelectedText() ?? ""
+    if (mouseSelection) {
+      void writeToClipboard(mouseSelection)
+      return
+    }
+    const prompt = promptRef?.plainText ?? ""
+    if (prompt) {
+      void writeToClipboard(prompt)
+      return
+    }
+    flashStatus("Nothing to copy")
+  }
+
   const finishPhase = () => {
     if (!currentPhaseId) return
     updateBlock(currentPhaseId, { status: "done", finishedAt: Date.now() })
@@ -987,6 +1100,73 @@ export function App(props: AppProps) {
     ) {
       focusOverlayInput()
     }
+  }
+
+  const pasteTarget = () => {
+    const current = overlay()
+    if (current?.kind === "text" || current?.kind === "permission" || current?.kind === "confirm") return undefined
+    if (current) return overlayInputRef ? "overlay" : undefined
+    return promptRef ? "prompt" : undefined
+  }
+
+  const insertPasteText = (text: string) => {
+    const target = pasteTarget()
+    if (!text || !target) return false
+    if (target === "overlay" && overlayInputRef) {
+      overlayInputRef.insertText(text)
+      setOverlayQuery(overlayInputRef.plainText)
+      return true
+    }
+    if (promptRef) {
+      promptRef.insertText(text)
+      lastPasteAt = Date.now()
+      const value = promptRef.plainText
+      setPromptText(value)
+      setMentions([])
+      if (status() === "Error" && value.length > 0) setStatus("Ready")
+      return true
+    }
+    return false
+  }
+
+  const pasteFromClipboard = () => {
+    const target = pasteTarget()
+    if (!target) return
+    const snapshot = {
+      sessionId: sessionId(),
+      overlay: overlay()?.kind,
+      prompt: promptRef?.plainText,
+      input: overlayInputRef?.plainText,
+    }
+    const queued = pasteChain
+      .then(async () => {
+        const text = await readClipboardText(clipboard)
+        if (!text) return
+        if (snapshot.sessionId !== sessionId()) return
+        if (snapshot.overlay !== overlay()?.kind) return
+        if (target === "prompt" && snapshot.prompt !== promptRef?.plainText) return
+        if (target === "overlay" && snapshot.input !== overlayInputRef?.plainText) return
+        insertPasteText(text)
+      })
+      .catch((error) => {
+        reportClipboardError("Paste", error)
+      })
+    pasteChain = queued
+    return queued
+  }
+
+  const handlePasteEvent = (event: PasteEvent) => {
+    if (event.bytes.byteLength === 0) {
+      event.preventDefault()
+      void pasteFromClipboard()
+      return
+    }
+    const text = normalizePasteBytes(event.bytes)
+    if (!text) {
+      event.preventDefault()
+      return
+    }
+    if (insertPasteText(text)) event.preventDefault()
   }
 
   const finishRun = (finalStatus: "idle" | "error" | "interrupted" = "idle") => {
@@ -1670,6 +1850,15 @@ export function App(props: AppProps) {
         promptRef?.setText("")
         setPromptText("")
         return
+      case "/paste":
+        void pasteFromClipboard()
+        return
+      case "/copy":
+        copyLastAssistant()
+        return
+      case "/copy-selection":
+        copyCurrentText()
+        return
       default:
         systemBlock(`Unknown command: ${command ?? raw}. Run /help for available commands.`, "error")
     }
@@ -1828,6 +2017,9 @@ export function App(props: AppProps) {
         ],
       )
     } else if (name === "b") setSidebarVisible((current) => !current)
+    else if (name === "c") copyCurrentText()
+    else if (name === "y") copyLastAssistant()
+    else if (name === "v") void pasteFromClipboard()
     else if (name === "q") process.exit(0)
   }
 
@@ -2122,6 +2314,8 @@ export function App(props: AppProps) {
     eventController?.abort()
     if (leaderTimer) clearTimeout(leaderTimer)
     if (reconnectTimer) clearTimeout(reconnectTimer)
+    if (statusFlashTimer) clearTimeout(statusFlashTimer)
+    void clipboard.dispose().catch(() => {})
   })
 
   useKeyboard((key) => {
@@ -2140,6 +2334,16 @@ export function App(props: AppProps) {
     if (key.ctrl && key.name === "p") {
       key.preventDefault()
       openCommands()
+      return
+    }
+    if (key.ctrl && key.shift && key.name === "c") {
+      key.preventDefault()
+      copyCurrentText()
+      return
+    }
+    if (key.ctrl && key.name === "v") {
+      key.preventDefault()
+      void pasteFromClipboard()
       return
     }
     if (handleSwitcherKey(key)) return
@@ -2246,6 +2450,15 @@ export function App(props: AppProps) {
       setPromptText("")
       openCommands("/")
     }
+  })
+
+  usePaste(handlePasteEvent)
+
+  useSelectionHandler((selection) => {
+    if (selection.isDragging) return
+    const text = selection.getSelectedText()
+    if (!text) return
+    void writeToClipboard(text)
   })
 
   onAnimationTick(12, () => {
@@ -2767,7 +2980,7 @@ export function App(props: AppProps) {
           >
             <box height={1} flexDirection="row" justifyContent="space-between">
               <text fg={theme.section}>{`▍ ${overlayTitle()}`}</text>
-              <text fg={theme.textFaint}>esc</text>
+              <text fg={theme.textFaint}>{current.kind === "text" ? "esc · ctrl+x c copy" : "esc"}</text>
             </box>
 
             <For each={one(current.kind === "text" ? current.text : undefined)}>

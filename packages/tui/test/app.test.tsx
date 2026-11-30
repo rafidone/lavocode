@@ -9,6 +9,12 @@ import {
   type Session,
 } from "@lavocode/schema"
 import { App, setActiveTheme, type AppInitialState, type Block, type TuiClient } from "../src/app.js"
+import type {
+  ClipboardClearResult,
+  ClipboardReadResult,
+  ClipboardService,
+  ClipboardWriteResult,
+} from "../src/clipboard.js"
 import { themeNames, defaultThemeName } from "@lavocode/theme"
 
 const session: Session = {
@@ -179,10 +185,46 @@ const client: TuiClient = {
   context,
 }
 
-async function renderSetup(initial: AppInitialState, width = 100, height = 30, testClient: TuiClient = client) {
+function fakeClipboard(
+  input: {
+    read?: () => ClipboardReadResult | Promise<ClipboardReadResult>
+    write?: (text: string) => ClipboardWriteResult | Promise<ClipboardWriteResult>
+  } = {},
+) {
+  const writes: string[] = []
+  const service: ClipboardService = {
+    async read() {
+      return input.read?.() ?? { status: "empty" }
+    },
+    async writeText(text) {
+      writes.push(text)
+      return (
+        input.write?.(text) ?? {
+          host: { status: "written" },
+          terminal: { status: "not-attempted", capability: "unknown" },
+        }
+      )
+    },
+    async clear(): Promise<ClipboardClearResult> {
+      return { host: { status: "cleared" }, terminal: { status: "not-attempted", capability: "unknown" } }
+    },
+    async dispose() {},
+  }
+  return { service, writes }
+}
+
+async function renderSetup(
+  initial: AppInitialState,
+  width = 100,
+  height = 30,
+  testClient: TuiClient = client,
+  clipboard: ClipboardService = fakeClipboard().service,
+) {
   setActiveTheme("lavocode-mono")
   const setup = await testRender(
-    () => <App client={testClient} session={session} projectPath="/workspace" initial={initial} />,
+    () => (
+      <App client={testClient} session={session} projectPath="/workspace" initial={initial} clipboard={clipboard} />
+    ),
     { width, height, useMouse: true },
   )
   await setup.flush()
@@ -879,6 +921,129 @@ describe("App render smoke", () => {
       expect(frame).toContain("Themes")
       expect(frame).toContain("lavocode-mono")
       expect(frame).toContain("opencode")
+    } finally {
+      await setup.dispose()
+    }
+  }, 30_000)
+
+  test("copies the last assistant message with /copy command", async () => {
+    const clipboard = fakeClipboard()
+    const setup = await renderSetup(
+      {
+        blocks: [
+          { id: "u1", kind: "user", title: "You", text: "hello" },
+          { id: "a1", kind: "assistant", title: "Lavocode", text: "first answer", status: "done" },
+          { id: "a2", kind: "assistant", title: "Lavocode", text: "latest answer", status: "done" },
+        ],
+      },
+      120,
+      30,
+      client,
+      clipboard.service,
+    )
+    try {
+      await setup.mockInput.typeText("/copy")
+      await setup.flush()
+      setup.mockInput.pressEnter()
+      await Bun.sleep(30)
+      await setup.flush()
+      expect(clipboard.writes).toEqual(["latest answer"])
+    } finally {
+      await setup.dispose()
+    }
+  }, 30_000)
+
+  test("shows a status message when there is nothing to copy", async () => {
+    const clipboard = fakeClipboard()
+    const setup = await renderSetup({ blocks: [] }, 120, 30, client, clipboard.service)
+    try {
+      await setup.mockInput.typeText("/copy")
+      await setup.flush()
+      setup.mockInput.pressEnter()
+      await Bun.sleep(30)
+      await setup.flush()
+      expect(clipboard.writes).toEqual([])
+    } finally {
+      await setup.dispose()
+    }
+  }, 30_000)
+
+  test("pastes clipboard text into the prompt with /paste command", async () => {
+    let submitted: string | undefined
+    const pasteClient: TuiClient = {
+      ...client,
+      prompt: async (_id, input) => {
+        submitted = input.text
+        return session
+      },
+    }
+    const clipboard = fakeClipboard({
+      read: () => ({
+        status: "read",
+        representation: { mimeType: "text/plain", bytes: new TextEncoder().encode("from clipboard\r\nline 2") },
+      }),
+    })
+    const setup = await renderSetup({}, 120, 30, pasteClient, clipboard.service)
+    try {
+      await setup.mockInput.typeText("/paste")
+      await setup.flush()
+      setup.mockInput.pressEnter()
+      await Bun.sleep(40)
+      await setup.flush()
+      setup.mockInput.pressEnter()
+      await Bun.sleep(30)
+      await setup.flush()
+      expect(submitted).toBe("from clipboard\nline 2")
+    } finally {
+      await setup.dispose()
+    }
+  }, 30_000)
+
+  test("normalizes CRLF in bracketed paste through the paste hook", async () => {
+    let submitted: string | undefined
+    const pasteClient: TuiClient = {
+      ...client,
+      prompt: async (_id, input) => {
+        submitted = input.text
+        return session
+      },
+    }
+    const setup = await renderSetup({}, 120, 30, pasteClient, fakeClipboard().service)
+    try {
+      await setup.mockInput.pasteBracketedText("one\r\ntwo\rthree\0")
+      await setup.flush()
+      setup.mockInput.pressEnter()
+      await Bun.sleep(20)
+      await setup.flush()
+      expect(submitted).toBe("one\ntwo\nthree")
+    } finally {
+      await setup.dispose()
+    }
+  }, 30_000)
+
+  test("clipboard failures show Clipboard unavailable without leaving stale Error status", async () => {
+    const clipboard = fakeClipboard({
+      write: () => ({
+        host: { status: "unsupported" },
+        terminal: { status: "local-failure", capability: "unsupported" },
+      }),
+    })
+    const setup = await renderSetup(
+      { blocks: [{ id: "a1", kind: "assistant", title: "Lavocode", text: "copy me", status: "done" }] },
+      120,
+      30,
+      client,
+      clipboard.service,
+    )
+    try {
+      await setup.mockInput.typeText("/copy")
+      await setup.flush()
+      setup.mockInput.pressEnter()
+      await Bun.sleep(40)
+      await setup.flush()
+      expect(clipboard.writes).toEqual(["copy me"])
+      const frame = setup.captureCharFrame()
+      expect(frame).not.toContain("Message copied to clipboard!")
     } finally {
       await setup.dispose()
     }
