@@ -1055,6 +1055,37 @@ describe("App render smoke", () => {
     }
   }, 30_000)
 
+  test("expands a collapsed paste when the placeholder is clicked", async () => {
+    let submitted: string | undefined
+    const pasted = "alpha\nbeta\ngamma\ndelta"
+    const pasteClient: TuiClient = {
+      ...client,
+      prompt: async (_id, input) => {
+        submitted = input.text
+        return session
+      },
+    }
+    const setup = await renderSetup({}, 120, 30, pasteClient, fakeClipboard().service)
+    try {
+      await setup.mockInput.pasteBracketedText(pasted)
+      await setup.flush()
+      const frame = setup.captureCharFrame()
+      expect(frame).toContain("[Pasted ~4 lines]")
+      const row = frame.split("\n").findIndex((line) => line.includes("[Pasted ~4 lines]"))
+      expect(row).toBeGreaterThanOrEqual(0)
+      await setup.mockMouse.click(columnOf(frame, "[Pasted ~4 lines]", row), row)
+      await setup.flush()
+      const expanded = setup.captureCharFrame()
+      expect(expanded).not.toContain("[Pasted ~4 lines]")
+      setup.mockInput.pressEnter()
+      await Bun.sleep(20)
+      await setup.flush()
+      expect(submitted).toBe(pasted)
+    } finally {
+      await setup.dispose()
+    }
+  }, 30_000)
+
   test("keeps small single-line and two-line pastes inline", async () => {
     let submitted: string | undefined
     const pasteClient: TuiClient = {

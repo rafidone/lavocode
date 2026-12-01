@@ -2,6 +2,7 @@ import { createEffect, createMemo, createSignal, For, onCleanup, onMount } from 
 import {
   createCliRenderer,
   CliRenderEvents,
+  SyntaxStyle,
   TextAttributes,
   type InputRenderable,
   type MouseEvent,
@@ -771,7 +772,12 @@ export function App(props: AppProps) {
   let draftModelSelection = 0
   let pasteChain: Promise<void> = Promise.resolve()
   let toastTimer: ReturnType<typeof setTimeout> | undefined
-  let promptPasteParts: Array<{ text: string; placeholder: string }> = []
+  let promptPasteParts: Array<{ text: string; source: { start: number; end: number; text: string } }> = []
+  let promptPasteExtmarkToPart = new Map<number, number>()
+  let promptPasteTypeId = 0
+  let promptPasteStyleId = 0
+  let promptPasteOwner: TextareaRenderable | undefined
+  let promptSyntaxStyle: SyntaxStyle | undefined
 
   const wide = createMemo(() => dimensions().width >= 110)
   const showSidebar = createMemo(() => wide() && sidebarVisible())
@@ -1101,17 +1107,104 @@ export function App(props: AppProps) {
 
   const clearPromptPastedParts = () => {
     promptPasteParts = []
+    promptPasteExtmarkToPart.clear()
+  }
+
+  const ensurePromptSyntaxStyle = () => {
+    const styles = {
+      "extmark.paste": { fg: theme.inverseText, bg: theme.warning, bold: true },
+    }
+    if (!promptSyntaxStyle) {
+      promptSyntaxStyle = SyntaxStyle.fromStyles(styles, renderer.nativeScene)
+    } else {
+      promptSyntaxStyle.registerStyle("extmark.paste", styles["extmark.paste"])
+    }
+    const id = promptSyntaxStyle.getStyleId("extmark.paste")
+    if (id !== null) promptPasteStyleId = id
+    if (promptRef) promptRef.syntaxStyle = promptSyntaxStyle
+  }
+
+  const bindPromptRef = (element: TextareaRenderable | undefined) => {
+    promptRef = element ?? undefined
+    if (!promptRef) return
+    ensurePromptSyntaxStyle()
+    if (promptPasteOwner !== promptRef) {
+      promptPasteOwner = promptRef
+      promptPasteTypeId = promptRef.extmarks.registerType("prompt-part")
+      promptPasteExtmarkToPart.clear()
+    }
+  }
+
+  const handlePromptMouseDown = (event: MouseEvent) => {
+    if (event.button !== 0 || !promptRef) return
+    promptRef.focus()
+    syncPromptPastedParts()
+    const extmark = promptRef.extmarks.getAtOffset(promptRef.cursorOffset).find((item) => {
+      const partIndex = promptPasteExtmarkToPart.get(item.id)
+      return partIndex !== undefined && promptPasteParts[partIndex] !== undefined
+    })
+    if (!extmark || !expandPromptExtmark(extmark.id)) return
+    event.preventDefault()
+    event.stopPropagation()
+  }
+
+  createEffect(() => {
+    themeVersion()
+    ensurePromptSyntaxStyle()
+  })
+  onCleanup(() => {
+    promptSyntaxStyle?.destroy()
+    promptSyntaxStyle = undefined
+  })
+
+  const syncPromptPastedParts = () => {
+    if (!promptRef || promptPasteExtmarkToPart.size === 0) return
+    const nextParts: Array<{ text: string; source: { start: number; end: number; text: string } }> = []
+    const nextMap = new Map<number, number>()
+    for (const [extmarkId, partIndex] of promptPasteExtmarkToPart.entries()) {
+      const extmark = promptRef.extmarks.get(extmarkId)
+      const part = promptPasteParts[partIndex]
+      if (!extmark || !part) continue
+      const nextIndex = nextParts.length
+      nextParts.push({
+        text: part.text,
+        source: { start: extmark.start, end: extmark.end, text: part.source.text },
+      })
+      nextMap.set(extmarkId, nextIndex)
+    }
+    promptPasteParts = nextParts
+    promptPasteExtmarkToPart = nextMap
+  }
+
+  const expandPromptExtmark = (extmarkId: number): boolean => {
+    if (!promptRef) return false
+    syncPromptPastedParts()
+    const extmark = promptRef.extmarks.get(extmarkId)
+    const partIndex = promptPasteExtmarkToPart.get(extmarkId)
+    if (!extmark || partIndex === undefined) return false
+    const part = promptPasteParts[partIndex]
+    if (!part) return false
+    promptRef.extmarks.delete(extmarkId)
+    promptRef.setSelection(extmark.start, extmark.end)
+    promptRef.insertText(part.text)
+    syncPromptPastedParts()
+    lastPasteAt = Date.now()
+    setPromptText(promptRef.plainText)
+    setMentions([])
+    return true
   }
 
   const expandPastedPromptText = (text: string) => {
     if (promptPasteParts.length === 0) return text
+    syncPromptPastedParts()
     let cursor = 0
     let result = ""
-    for (const part of promptPasteParts) {
-      const index = text.indexOf(part.placeholder, cursor)
+    const ordered = [...promptPasteParts].sort((a, b) => a.source.start - b.source.start)
+    for (const part of ordered) {
+      const index = text.indexOf(part.source.text, cursor)
       if (index === -1) continue
       result += text.slice(cursor, index) + part.text
-      cursor = index + part.placeholder.length
+      cursor = index + part.source.text.length
     }
     return result + text.slice(cursor)
   }
@@ -1128,13 +1221,41 @@ export function App(props: AppProps) {
     const normalized = normalizeClipboardText(text)
     if (!normalized) return false
 
+    ensurePromptSyntaxStyle()
+
     const lineCount = (normalized.match(/\n/g)?.length ?? 0) + 1
     const shouldCollapse = lineCount >= 3 || normalized.length > 150
 
     if (shouldCollapse) {
+      syncPromptPastedParts()
+      const cursor = promptRef.cursorOffset
+      const existing = promptRef.extmarks.getAllForTypeId(promptPasteTypeId).find((extmark) => {
+        const partIndex = promptPasteExtmarkToPart.get(extmark.id)
+        if (partIndex === undefined) return false
+        const part = promptPasteParts[partIndex]
+        return (extmark.end === cursor || extmark.end + 1 === cursor) && part?.text === normalized
+      })
+      if (existing && expandPromptExtmark(existing.id)) {
+        lastPasteAt = Date.now()
+        return true
+      }
+
       const placeholder = `[Pasted ~${lineCount} lines]`
-      promptPasteParts.push({ text: normalized, placeholder })
+      const start = promptRef.cursorOffset
+      const end = start + placeholder.length
       promptRef.insertText(placeholder + " ")
+      if (promptPasteTypeId !== 0 && promptPasteStyleId !== 0) {
+        const extmarkId = promptRef.extmarks.create({
+          start,
+          end,
+          virtual: true,
+          styleId: promptPasteStyleId,
+          typeId: promptPasteTypeId,
+        })
+        const partIndex = promptPasteParts.length
+        promptPasteParts.push({ text: normalized, source: { start, end, text: placeholder } })
+        promptPasteExtmarkToPart.set(extmarkId, partIndex)
+      }
     } else {
       promptRef.insertText(normalized)
     }
@@ -2631,7 +2752,7 @@ export function App(props: AppProps) {
           <text fg={theme.userRail}>┃</text>
           <textarea
             ref={(element) => {
-              promptRef = element ?? undefined
+              bindPromptRef(element ?? undefined)
             }}
             flexGrow={1}
             focused={!overlay()}
@@ -2655,12 +2776,21 @@ export function App(props: AppProps) {
             onPaste={(event: PasteEvent) => {
               handlePasteEvent(event, "prompt")
             }}
+            onMouseDown={(event: MouseEvent) => {
+              handlePromptMouseDown(event)
+            }}
             onContentChange={(value) => {
               const text = typeof value === "string" ? value : (promptRef?.plainText ?? "")
               const fromPaste = Date.now() - lastPasteAt < 1000
               if (fromPaste) lastPasteAt = 0
-              if (promptPasteParts.length > 0 && !promptPasteParts.some((part) => text.includes(part.placeholder))) {
-                clearPromptPastedParts()
+              if (promptPasteParts.length > 0) {
+                syncPromptPastedParts()
+                if (
+                  promptPasteParts.length === 0 ||
+                  !promptPasteParts.some((part) => text.includes(part.source.text))
+                ) {
+                  clearPromptPastedParts()
+                }
               }
               setPromptText(text)
               if (status() === "Error" && text.length > 0) setStatus("Ready")
