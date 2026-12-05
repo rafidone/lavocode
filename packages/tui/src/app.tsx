@@ -410,15 +410,15 @@ function RichText(props: { text: string; color?: string }) {
                 line.length === 0 ? (
                   <box height={1} />
                 ) : (
-                  <box height={1} flexDirection="row">
+                  // One wrapping text buffer per logical line. Separate text
+                  // nodes in a fixed-height row clipped long messages instead
+                  // of wrapping them; inline spans keep their colors while the
+                  // whole line reflows in a single buffer.
+                  <text fg={props.color ?? theme.text} wrapMode="word">
                     <For each={inlineSpans(line, props.color ?? theme.text)}>
-                      {(span) => (
-                        <text fg={span.color} wrapMode="word">
-                          {span.text}
-                        </text>
-                      )}
+                      {(span) => <span style={{ fg: span.color }}>{span.text}</span>}
                     </For>
-                  </box>
+                  </text>
                 )
               }
             </For>

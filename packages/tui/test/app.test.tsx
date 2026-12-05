@@ -231,8 +231,8 @@ async function renderSetup(
   return setup
 }
 
-async function renderState(initial: AppInitialState, width = 100): Promise<string> {
-  const setup = await renderSetup(initial, width)
+async function renderState(initial: AppInitialState, width = 100, height = 30): Promise<string> {
+  const setup = await renderSetup(initial, width, height)
   try {
     return setup.captureCharFrame()
   } finally {
@@ -436,6 +436,20 @@ describe("App render smoke", () => {
     expect(frame).toContain("Session")
     expect(frame).toContain("Smoke test")
     expect(frame).toContain("Context")
+  })
+
+  test("wraps a long single-line user message instead of clipping it", async () => {
+    const text = `${"word ".repeat(140)}TAIL_MARKER_9Z`
+    const frame = await renderState(
+      {
+        status: "Ready",
+        blocks: [{ id: "user-long", kind: "user", title: "You", text }],
+      },
+      80,
+      40,
+    )
+    expect(frame).toContain("You")
+    expect(frame).toContain("TAIL_MARKER_9Z")
   })
 
   test("renders fenced code in a styled card with distinct syntax colors", async () => {
