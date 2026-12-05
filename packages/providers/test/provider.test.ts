@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test"
 import { defaultConfig, type StreamChunk, type StreamInput } from "@lavocode/schema"
+import { streamTimeoutMs } from "../src/abort.js"
 import { anthropic } from "../src/anthropic.js"
 import { gemini } from "../src/gemini.js"
 import { ollama } from "../src/ollama.js"
@@ -420,6 +421,16 @@ describe("provider registry", () => {
     }
   })
 
+  test("uses a 15 minute idle deadline for model streams by default", () => {
+    const previousTimeout = process.env.LAVOCODE_STREAM_TIMEOUT_MS
+    delete process.env.LAVOCODE_STREAM_TIMEOUT_MS
+    try {
+      expect(streamTimeoutMs()).toBe(900_000)
+    } finally {
+      if (previousTimeout !== undefined) process.env.LAVOCODE_STREAM_TIMEOUT_MS = previousTimeout
+    }
+  })
+
   test("emits a clear error when a provider stops responding", async () => {
     const previousTimeout = process.env.LAVOCODE_STREAM_TIMEOUT_MS
     process.env.LAVOCODE_STREAM_TIMEOUT_MS = "1000"
@@ -539,4 +550,82 @@ describe("provider registry", () => {
       server.stop(true)
     }
   })
+
+  test("keeps a streaming task alive beyond the idle timeout while events arrive", async () => {
+    const server = Bun.serve({
+      port: 0,
+      fetch(request) {
+        const url = new URL(request.url)
+        if (!request.headers.get("authorization")?.startsWith("Basic ")) {
+          return new Response("unauthorized", { status: 401 })
+        }
+        if (url.pathname === "/api/config") return Response.json({})
+        if (url.pathname === "/api/session" && request.method === "POST") {
+          return Response.json({ data: { id: "ses_test" } })
+        }
+        if (url.pathname === "/api/session/ses_test/model") return new Response(null, { status: 204 })
+        if (url.pathname === "/api/event") {
+          const encoder = new TextEncoder()
+          const body = new ReadableStream<Uint8Array>({
+            async start(controller) {
+              // 6 ticks at 120ms intervals outlast the 400ms idle deadline, but
+              // every tick refreshes it the way thinking/tool events do.
+              for (let index = 0; index < 6; index++) {
+                controller.enqueue(
+                  encoder.encode(
+                    `data: ${JSON.stringify({ type: "session.text.delta", data: { sessionID: "ses_test", delta: "tick" } })}\n\n`,
+                  ),
+                )
+                await Bun.sleep(120)
+              }
+              controller.enqueue(
+                encoder.encode(
+                  `data: ${JSON.stringify({ type: "session.execution.succeeded", data: { sessionID: "ses_test" } })}\n\n`,
+                ),
+              )
+              controller.close()
+            },
+          })
+          return new Response(body, { headers: { "content-type": "text/event-stream" } })
+        }
+        if (url.pathname === "/api/session/ses_test/prompt") return Response.json({ data: {} })
+        if (url.pathname === "/api/session/ses_test/interrupt") return Response.json({ ok: true })
+        if (url.pathname === "/api/session/ses_test") return Response.json({ ok: true })
+        return new Response("not found", { status: 404 })
+      },
+    })
+    const previousTimeout = process.env.LAVOCODE_STREAM_TIMEOUT_MS
+    const previousURL = process.env.OPENCODE_SERVICE_URL
+    const previousPassword = process.env.OPENCODE_SERVICE_PASSWORD
+    process.env.LAVOCODE_STREAM_TIMEOUT_MS = "400"
+    process.env.OPENCODE_SERVICE_URL = server.url.toString().replace(/\/$/, "")
+    process.env.OPENCODE_SERVICE_PASSWORD = "test-password"
+    clearModelCache()
+    try {
+      const chunks: StreamChunk[] = []
+      for await (const chunk of streamModel(
+        {
+          modelId: "opencode:big-pickle",
+          system: "system",
+          messages: [{ role: "user", content: [{ type: "text", text: "Build something real" }] }],
+          tools: [],
+        },
+        defaultConfig(),
+      )) {
+        chunks.push(chunk)
+      }
+      expect(chunks.filter((chunk) => chunk.type === "text.delta" && chunk.text === "tick")).toHaveLength(6)
+      expect(chunks.some((chunk) => chunk.type === "finish" && chunk.reason === "stop")).toBe(true)
+      expect(chunks.some((chunk) => chunk.type === "error")).toBe(false)
+    } finally {
+      if (previousTimeout === undefined) delete process.env.LAVOCODE_STREAM_TIMEOUT_MS
+      else process.env.LAVOCODE_STREAM_TIMEOUT_MS = previousTimeout
+      if (previousURL === undefined) delete process.env.OPENCODE_SERVICE_URL
+      else process.env.OPENCODE_SERVICE_URL = previousURL
+      if (previousPassword === undefined) delete process.env.OPENCODE_SERVICE_PASSWORD
+      else process.env.OPENCODE_SERVICE_PASSWORD = previousPassword
+      clearModelCache()
+      server.stop(true)
+    }
+  }, 10_000)
 })

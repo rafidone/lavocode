@@ -507,11 +507,17 @@ export async function* streamModel(
   }
   const timeout = withTimeoutSignal(signal)
   try {
-    for await (const chunk of providerImpl.stream(model, input, config, timeout.signal)) yield chunk
+    for await (const chunk of providerImpl.stream(model, input, config, timeout.signal)) {
+      // Each chunk is a sign of life. The deadline is idle-based so long
+      // thinking/tool loops are not killed just for taking more than one window.
+      timeout.reset()
+      yield chunk
+      timeout.reset()
+    }
     if (timeout.timedOut() && !signal?.aborted) {
       yield {
         type: "error",
-        message: `${provider} did not respond within ${Math.round(streamTimeoutMs() / 1000)}s. Check the connection with /connect ${provider} or try another model.`,
+        message: `${provider} stopped responding for ${Math.round(streamTimeoutMs() / 1000)}s. Check the connection with /connect ${provider} or try another model.`,
       }
     }
   } catch (error) {
@@ -520,7 +526,7 @@ export async function* streamModel(
     if (timeout.timedOut()) {
       yield {
         type: "error",
-        message: `${provider} stopped responding. Check the connection with /connect ${provider} or try another model.`,
+        message: `${provider} stopped responding for ${Math.round(streamTimeoutMs() / 1000)}s. Check the connection with /connect ${provider} or try another model.`,
       }
       return
     }
