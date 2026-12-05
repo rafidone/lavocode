@@ -728,7 +728,7 @@ export function App(props: AppProps) {
   const [agentId, setAgentId] = createSignal(props.initial?.agentId ?? props.session.agentId)
   const [modelId, setModelId] = createSignal(props.initial?.modelId ?? props.session.modelId)
   const [tick, setTick] = createSignal(0)
-  const [, setElapsed] = createSignal(props.initial?.elapsed ?? 0)
+  const [elapsed, setElapsed] = createSignal(props.initial?.elapsed ?? 0)
   const [busy, setBusy] = createSignal(props.initial?.busy ?? false)
   const [overlay, setOverlay] = createSignal<Overlay | undefined>(props.initial?.overlay)
   const [options, setOptions] = createSignal<Option[]>(props.initial?.options ?? [])
@@ -766,6 +766,9 @@ export function App(props: AppProps) {
   let currentReasoningId: string | undefined
   let currentPhaseId: string | undefined
   let stepCount = 0
+  let pendingAssistantDelta = ""
+  let pendingReasoningDelta = ""
+  let deltaTimer: ReturnType<typeof setTimeout> | undefined
   let leaderTimer: ReturnType<typeof setTimeout> | undefined
   let reconnectTimer: ReturnType<typeof setTimeout> | undefined
   let eventController: AbortController | undefined
@@ -1006,7 +1009,47 @@ export function App(props: AppProps) {
     setBlocks((current) => current.map((block) => (block.id === id ? { ...block, text: block.text + text } : block)))
   }
 
+  // Streaming chunks arrive per token. Re-rendering the whole transcript for each one
+  // makes long answers sluggish, so batch them into one update per frame boundary.
+  const flushDeltas = () => {
+    if (deltaTimer) {
+      clearTimeout(deltaTimer)
+      deltaTimer = undefined
+    }
+    const reasoningText = pendingReasoningDelta
+    const assistantText = pendingAssistantDelta
+    pendingReasoningDelta = ""
+    pendingAssistantDelta = ""
+    if (reasoningText) appendPhase("thought", reasoningText)
+    if (assistantText && currentAssistantId) {
+      const id = currentAssistantId
+      setBlocks((current) => {
+        const last = current[current.length - 1]
+        if (last && last.id === id) {
+          const next = current.slice()
+          next[next.length - 1] = { ...last, text: last.text + assistantText }
+          return next
+        }
+        return current.map((block) => (block.id === id ? { ...block, text: block.text + assistantText } : block))
+      })
+    }
+  }
+
+  const queueDelta = (kind: "assistant" | "reasoning", text: string) => {
+    if (!text) return
+    if (kind === "reasoning") pendingReasoningDelta += text
+    else pendingAssistantDelta += text
+    if (deltaTimer) return
+    deltaTimer = setTimeout(flushDeltas, 32)
+  }
+
   const resetRunState = () => {
+    if (deltaTimer) {
+      clearTimeout(deltaTimer)
+      deltaTimer = undefined
+    }
+    pendingAssistantDelta = ""
+    pendingReasoningDelta = ""
     currentAssistantId = undefined
     currentReasoningId = undefined
     currentPhaseId = undefined
@@ -1322,6 +1365,7 @@ export function App(props: AppProps) {
   }
 
   const finishRun = (finalStatus: "idle" | "error" | "interrupted" = "idle") => {
+    flushDeltas()
     if (currentAssistantId) {
       updateBlock(currentAssistantId, {
         status: finalStatus === "error" ? "error" : "done",
@@ -2313,19 +2357,13 @@ export function App(props: AppProps) {
             startedAt: Date.now(),
           })
         }
-        setBlocks((current) => {
-          const last = current[current.length - 1]
-          if (last && last.id === currentAssistantId) {
-            const next = current.slice()
-            next[next.length - 1] = { ...last, text: last.text + event.text }
-            return next
-          }
-          return current.map((block) =>
-            block.id === currentAssistantId ? { ...block, text: block.text + event.text } : block,
-          )
-        })
+        queueDelta("assistant", event.text)
+        return
+      case "reasoning.delta":
+        queueDelta("reasoning", event.text)
         return
       case "model.stream.finished":
+        flushDeltas()
         if (currentAssistantId) updateBlock(currentAssistantId, { status: "done", finishedAt: Date.now() })
         if (currentReasoningId) updateBlock(currentReasoningId, { status: "done", finishedAt: Date.now() })
         currentAssistantId = undefined
@@ -2338,6 +2376,7 @@ export function App(props: AppProps) {
         }
         return
       case "tool.call.started": {
+        flushDeltas()
         const phase = phaseForTool(event.call.label)
         beginPhase(phase)
         appendPhase(phase, `${event.call.label}\n`)
@@ -2399,7 +2438,7 @@ export function App(props: AppProps) {
         // discriminated union is regenerated; handle reasoning defensively.
         const candidate = event as { type?: string; text?: string }
         if (candidate.type === "reasoning.delta") {
-          appendPhase("thought", candidate.text ?? "")
+          queueDelta("reasoning", candidate.text ?? "")
         }
         return
       }
@@ -2473,6 +2512,7 @@ export function App(props: AppProps) {
     if (leaderTimer) clearTimeout(leaderTimer)
     if (reconnectTimer) clearTimeout(reconnectTimer)
     if (toastTimer) clearTimeout(toastTimer)
+    if (deltaTimer) clearTimeout(deltaTimer)
     void clipboard.dispose().catch(() => {})
   })
 
@@ -2672,7 +2712,7 @@ export function App(props: AppProps) {
     return "Search"
   }
 
-  const footerText = () => status()
+  const footerText = () => (busy() && elapsed() > 0 ? `${status()} · ${formatElapsed(elapsed())}` : status())
 
   const SessionStrip = () => (
     <box height={1} flexDirection="row" gap={1} alignItems="center" paddingLeft={2} paddingRight={1}>

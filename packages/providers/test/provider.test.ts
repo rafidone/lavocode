@@ -551,6 +551,78 @@ describe("provider registry", () => {
     }
   })
 
+  test("steers conversational prompts and denies the OpenCode question tool", async () => {
+    let instruction: unknown
+    let permissions: unknown
+    const server = Bun.serve({
+      port: 0,
+      async fetch(request) {
+        const url = new URL(request.url)
+        if (!request.headers.get("authorization")?.startsWith("Basic ")) {
+          return new Response("unauthorized", { status: 401 })
+        }
+        if (url.pathname === "/api/config") return Response.json({})
+        if (url.pathname === "/api/session" && request.method === "POST") {
+          return Response.json({ data: { id: "ses_test" } })
+        }
+        if (url.pathname === "/api/session/ses_test/model") return new Response(null, { status: 204 })
+        if (url.pathname === "/api/experimental/session/ses_test/instructions/entries/lavocode-conversation") {
+          instruction = await request.json()
+          return new Response(null, { status: 204 })
+        }
+        if (url.pathname === "/api/session/ses_test" && request.method === "PATCH") {
+          permissions = await request.json()
+          return new Response(null, { status: 204 })
+        }
+        if (url.pathname === "/api/event") {
+          const body = [
+            `data: ${JSON.stringify({ type: "session.text.delta", data: { sessionID: "ses_test", delta: "HI" } })}`,
+            "",
+            `data: ${JSON.stringify({ type: "session.execution.succeeded", data: { sessionID: "ses_test" } })}`,
+            "",
+          ].join("\n")
+          return new Response(body, { headers: { "content-type": "text/event-stream" } })
+        }
+        if (url.pathname === "/api/session/ses_test/prompt") return Response.json({ data: {} })
+        if (url.pathname === "/api/session/ses_test/interrupt") return Response.json({ ok: true })
+        if (url.pathname === "/api/session/ses_test") return Response.json({ ok: true })
+        return new Response("not found", { status: 404 })
+      },
+    })
+    const previousURL = process.env.OPENCODE_SERVICE_URL
+    const previousPassword = process.env.OPENCODE_SERVICE_PASSWORD
+    process.env.OPENCODE_SERVICE_URL = server.url.toString().replace(/\/$/, "")
+    process.env.OPENCODE_SERVICE_PASSWORD = "test-password"
+    clearModelCache()
+    try {
+      const chunks: StreamChunk[] = []
+      for await (const chunk of streamModel(
+        {
+          modelId: "opencode:big-pickle",
+          system: "system",
+          messages: [{ role: "user", content: [{ type: "text", text: "Can you work on a big project?" }] }],
+          tools: [],
+        },
+        defaultConfig(),
+      )) {
+        chunks.push(chunk)
+      }
+      expect(chunks.some((chunk) => chunk.type === "text.delta" && chunk.text === "HI")).toBe(true)
+      expect((instruction as { value?: string } | undefined)?.value).toContain("answer it directly")
+      expect((instruction as { value?: string } | undefined)?.value).toContain("do not use the question tool")
+      expect((permissions as { permissions?: unknown } | undefined)?.permissions).toEqual([
+        { action: "question", resource: "*", effect: "deny" },
+      ])
+    } finally {
+      if (previousURL === undefined) delete process.env.OPENCODE_SERVICE_URL
+      else process.env.OPENCODE_SERVICE_URL = previousURL
+      if (previousPassword === undefined) delete process.env.OPENCODE_SERVICE_PASSWORD
+      else process.env.OPENCODE_SERVICE_PASSWORD = previousPassword
+      clearModelCache()
+      server.stop(true)
+    }
+  })
+
   test("keeps a streaming task alive beyond the idle timeout while events arrive", async () => {
     const server = Bun.serve({
       port: 0,

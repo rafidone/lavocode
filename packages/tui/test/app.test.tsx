@@ -319,6 +319,12 @@ describe("App render smoke", () => {
     }
   }, 30_000)
 
+  test("shows a live elapsed timer in the busy footer", async () => {
+    const frame = await renderState({ status: "Thinking", busy: true, elapsed: 65_000 }, 100, 30)
+    expect(frame).toContain("Thinking · 01:05")
+    expect(frame).toContain("esc")
+  })
+
   test("keeps the welcome screen centered and free of session-strip clutter", async () => {
     const frame = await renderState({})
     expect(frame).not.toContain("+ New session")

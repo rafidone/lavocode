@@ -51,6 +51,21 @@ const ServiceCatalogSchema = z.object({
 const READINESS_TTL_MS = 5_000
 const REQUEST_TIMEOUT_MS = 1_500
 const EVENT_SUBSCRIBE_DELAY_MS = 100
+const CONVERSATION_INSTRUCTION_KEY = "lavocode-conversation"
+const CONVERSATION_INSTRUCTION = [
+  "Lavocode session guidance:",
+  "If the latest user message is conversational (a greeting, a yes/no capability question, or casual chat)",
+  "and does not reference files, code, commands, or a concrete task, answer it directly in one short reply.",
+  "Do not call tools, do not use the question tool, and do not ask clarifying questions when a reasonable",
+  "interpretation is available. Only use tools when the request needs file, shell, or project access.",
+].join(" ")
+// Session rules layer on top of the agent's defaults, so this only removes the
+// question tool without widening access to anything else.
+const SERVICE_PERMISSIONS = [
+  // Lavocode has no UI for the service's question tool. Allowing it can leave a
+  // session waiting for an answer that never arrives, which looks like a hang.
+  { action: "question", resource: "*", effect: "deny" },
+] as const
 
 let credentialsCache: { at: number; value?: ServiceCredentials } | undefined
 let readinessCache: { at: number; value: ServiceStatus } | undefined
@@ -269,6 +284,44 @@ async function selectServiceModel(
   if (!response.ok) throw new Error(`OpenCode service rejected model ${model} (HTTP ${response.status})`)
 }
 
+/**
+ * Make the remote session behave well for a TUI without its own tool UI.
+ * Both requests are best-effort so older service versions keep working.
+ */
+async function prepareServiceSession(
+  credentials: ServiceCredentials,
+  sessionId: string,
+  signal: AbortSignal,
+): Promise<void> {
+  const encoded = encodeURIComponent(sessionId)
+  const requests = [
+    serviceFetch(
+      credentials,
+      `/api/experimental/session/${encoded}/instructions/entries/${encodeURIComponent(CONVERSATION_INSTRUCTION_KEY)}`,
+      {
+        method: "PUT",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ value: CONVERSATION_INSTRUCTION }),
+        signal,
+      },
+    ),
+    serviceFetch(credentials, `/api/session/${encoded}`, {
+      method: "PATCH",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ permissions: SERVICE_PERMISSIONS }),
+      signal,
+    }),
+  ]
+  const results = await Promise.allSettled(requests)
+  for (const result of results) {
+    if (result.status === "fulfilled") {
+      try {
+        await result.value.body?.cancel()
+      } catch {}
+    }
+  }
+}
+
 function eventStreamURL(): string {
   const url = new URL("http://opencode.local/api/event")
   for (const type of [
@@ -384,6 +437,7 @@ export async function* streamOpenCodeService(
   try {
     sessionId = await createServiceSession(credentials, operation.signal)
     await selectServiceModel(credentials, sessionId, model, operation.signal)
+    await prepareServiceSession(credentials, sessionId, operation.signal)
     await Bun.sleep(EVENT_SUBSCRIBE_DELAY_MS)
 
     const events = await serviceFetch(credentials, eventStreamURL(), { signal: operation.signal })
