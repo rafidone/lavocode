@@ -56,6 +56,7 @@ type ToolCallRow = {
 
 export class SessionStore {
   readonly db: Database
+  private closed = false
 
   constructor(
     path: string,
@@ -485,6 +486,10 @@ export class SessionStore {
       .run(sessionId)
   }
 
+  cancel(id: string): void {
+    this.db.query("UPDATE inbox_items SET status = 'cancelled' WHERE id = ? AND status = 'pending'").run(id)
+  }
+
   addMessage(message: Message): void {
     this.db
       .query("INSERT INTO messages (id, session_id, role, parent_id, created_at) VALUES (?, ?, ?, ?, ?)")
@@ -611,20 +616,26 @@ export class SessionStore {
         createdAt: row.created_at,
       }),
     )
-    const messageIds = new Set(messages.map((message) => message.id))
-    const parts = (this.db.query("SELECT * FROM parts ORDER BY created_at").all() as PartRow[])
-      .filter((row) => messageIds.has(row.message_id))
-      .map(
-        (row): Part => ({
-          id: row.id,
-          messageId: row.message_id,
-          type: row.type as Part["type"],
-          text: row.text,
-          toolCallId: row.tool_call_id,
-          metadata: JSON.parse(row.metadata) as Record<string, unknown>,
-          createdAt: row.created_at,
-        }),
-      )
+    const parts = (
+      this.db
+        .query(
+          `SELECT parts.* FROM parts
+           JOIN messages ON messages.id = parts.message_id
+           WHERE messages.session_id = ?
+           ORDER BY parts.created_at`,
+        )
+        .all(id) as PartRow[]
+    ).map(
+      (row): Part => ({
+        id: row.id,
+        messageId: row.message_id,
+        type: row.type as Part["type"],
+        text: row.text,
+        toolCallId: row.tool_call_id,
+        metadata: JSON.parse(row.metadata) as Record<string, unknown>,
+        createdAt: row.created_at,
+      }),
+    )
     const toolCalls = (
       this.db.query("SELECT * FROM tool_calls WHERE session_id = ? ORDER BY created_at").all(id) as ToolCallRow[]
     ).map(
@@ -644,6 +655,8 @@ export class SessionStore {
   }
 
   close(): void {
+    if (this.closed) return
+    this.closed = true
     this.db.close()
   }
 }

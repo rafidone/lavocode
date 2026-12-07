@@ -14,7 +14,10 @@ export type RunInput = {
 }
 
 type CollectedCall = {
+  // Internal DB id. Provider-supplied ids are not guaranteed to be unique across
+  // turns or providers, and tool_calls.id is a global primary key.
   id: string
+  providerId: string
   name: string
   args: string
   ended: boolean
@@ -51,7 +54,7 @@ export class SessionRunner {
     return this.controllers.has(sessionId)
   }
 
-  async run(sessionId: string, input: RunInput, depth = 0): Promise<string> {
+  async run(sessionId: string, input: RunInput, depth = 0, parentSignal?: AbortSignal): Promise<string> {
     const existing = this.store.getSession(sessionId)
     const root = this.store.projectRoot(sessionId)
     if (!existing || !root) throw new Error(`Unknown session: ${sessionId}`)
@@ -67,6 +70,9 @@ export class SessionRunner {
     // Reserve the session synchronously so concurrent prompts cannot overwrite the controller.
     const controller = new AbortController()
     this.controllers.set(sessionId, controller)
+    const forwardAbort = () => controller.abort(parentSignal?.reason)
+    if (parentSignal?.aborted) controller.abort(parentSignal.reason)
+    else parentSignal?.addEventListener("abort", forwardAbort, { once: true })
     let finalText = ""
     let finalStatus: "idle" | "error" | "interrupted" = "idle"
     let activeTextPartId: string | undefined
@@ -76,12 +82,18 @@ export class SessionRunner {
 
       const modelId = input.modelId ?? session.modelId
       const pending = this.store.pending(sessionId).filter((item) => item.type === "prompt")
-      if (pending.length === 0) {
-        this.store.enqueue(newId("inb"), sessionId, "prompt", input)
-      } else {
-        Object.assign(input, (pending.at(-1)?.payload as RunInput) ?? {})
+      // The prompt being executed is authoritative. Deliver the admission that
+      // matches it, cancel anything stale left by a failed admission, and always
+      // close out the runner's own inbox row instead of leaving it pending for
+      // the next prompt to pick up.
+      const inboxId = newId("inb")
+      const alreadyAdmitted = pending.some((item) => (item.payload as RunInput | undefined)?.text === input.text)
+      if (!alreadyAdmitted) this.store.enqueue(inboxId, sessionId, "prompt", input)
+      for (const item of pending) {
+        if ((item.payload as RunInput | undefined)?.text === input.text) this.store.deliver(item.id)
+        else this.store.cancel(item.id)
       }
-      for (const item of pending) this.store.deliver(item.id)
+      if (!alreadyAdmitted) this.store.deliver(inboxId)
 
       const prompt = input.text
       const userMessageId = newId("msg")
@@ -140,6 +152,7 @@ export class SessionRunner {
         const tools = toolDefinitions(stepMode, true)
         const streamInput: StreamInput = {
           modelId,
+          projectPath: root,
           system,
           messages,
           tools: openAIToolDefinitions(stepMode, true),
@@ -166,6 +179,7 @@ export class SessionRunner {
         })
 
         const calls = new Map<string, CollectedCall>()
+        const usedCallIds = new Set<string>()
         let reasoningPartId: string | undefined
         let reasoningText = ""
         let stepText = ""
@@ -208,7 +222,20 @@ export class SessionRunner {
             this.events.publish({ type: "reasoning.delta", sessionId, text: chunk.text })
           }
           if (chunk.type === "tool_call.start") {
-            calls.set(chunk.id, { id: chunk.id, name: chunk.name, args: "", ended: false })
+            const providerId = chunk.id
+            const exists = providerId
+              ? (this.store.db.query("SELECT 1 FROM tool_calls WHERE id = ?").get(providerId) as unknown)
+              : true
+            const id = !providerId || exists || usedCallIds.has(providerId) ? newId("call") : providerId
+            usedCallIds.add(id)
+            usedCallIds.add(providerId)
+            calls.set(providerId, {
+              id,
+              providerId,
+              name: chunk.name,
+              args: "",
+              ended: false,
+            })
           }
           if (chunk.type === "tool_call.delta") {
             const call = calls.get(chunk.id)
@@ -244,7 +271,7 @@ export class SessionRunner {
             type: "tool_call",
             text: call.args || "{}",
             toolCallId: call.id,
-            metadata: { name: call.name },
+            metadata: { name: call.name, providerToolCallId: call.providerId },
             createdAt: Date.now(),
           })
         }
@@ -263,8 +290,17 @@ export class SessionRunner {
           const tool = tools.find((item) => item.id === call.name)
           if (!tool) {
             const output = `Unknown tool: ${call.name}`
-            this.recordToolFailure(sessionId, assistantMessageId, "task", "Task", { name: call.name }, output, call.id)
-            this.addToolResult(toolMessageId, call.id, output, false)
+            this.recordToolFailure(
+              sessionId,
+              assistantMessageId,
+              "task",
+              "Task",
+              { name: call.name },
+              output,
+              call.id,
+              call.providerId,
+            )
+            this.addToolResult(toolMessageId, call.id, call.providerId, output, false)
             continue
           }
           let args: Record<string, unknown> = {}
@@ -272,8 +308,17 @@ export class SessionRunner {
             args = JSON.parse(call.args || "{}") as Record<string, unknown>
           } catch {
             const output = "Invalid tool arguments"
-            this.recordToolFailure(sessionId, assistantMessageId, tool.id, tool.label, {}, output, call.id)
-            this.addToolResult(toolMessageId, call.id, output, false)
+            this.recordToolFailure(
+              sessionId,
+              assistantMessageId,
+              tool.id,
+              tool.label,
+              {},
+              output,
+              call.id,
+              call.providerId,
+            )
+            this.addToolResult(toolMessageId, call.id, call.providerId, output, false)
             continue
           }
           this.events.publish({ type: "status.updated", sessionId, text: `Running ${tool.id}` })
@@ -285,9 +330,12 @@ export class SessionRunner {
             sessionId,
             signal: controller.signal,
             call: { id: call.id, messageId: assistantMessageId },
-            task: depth < 1 ? (prompt, agentId) => this.subagent(prompt, agentId, root) : undefined,
+            task:
+              depth < 1
+                ? (prompt, agentId) => this.subagent(prompt, agentId, root, modelId, controller.signal)
+                : undefined,
           })
-          this.addToolResult(toolMessageId, call.id, execution.result, execution.ok)
+          this.addToolResult(toolMessageId, call.id, call.providerId, execution.result, execution.ok)
         }
       }
     } catch (error) {
@@ -302,6 +350,7 @@ export class SessionRunner {
         this.events.publish({ type: "error.raised", sessionId, message })
       }
     } finally {
+      parentSignal?.removeEventListener("abort", forwardAbort)
       this.controllers.delete(sessionId)
       const status: "idle" | "error" | "interrupted" = controller.signal.aborted ? "interrupted" : finalStatus
       const current = this.store.getSession(sessionId)
@@ -320,6 +369,7 @@ export class SessionRunner {
     args: Record<string, unknown>,
     output: string,
     id: string,
+    _providerId: string,
   ): void {
     const call: ToolCall = {
       id,
@@ -336,25 +386,37 @@ export class SessionRunner {
     this.store.finishToolCall(call.id, "error", output)
   }
 
-  private addToolResult(messageId: string, callId: string, text: string, ok: boolean) {
+  private addToolResult(messageId: string, callId: string, providerId: string, text: string, ok: boolean) {
     this.store.addPart({
       id: newId("part"),
       messageId,
       type: "tool_result",
       text,
       toolCallId: callId,
-      metadata: { ok },
+      metadata: { ok, providerToolCallId: providerId },
       createdAt: Date.now(),
     })
   }
 
-  private async subagent(prompt: string, agentId: string, root: string): Promise<string> {
+  private async subagent(
+    prompt: string,
+    agentId: string,
+    root: string,
+    modelId: string,
+    parentSignal?: AbortSignal,
+  ): Promise<string> {
     const child = this.store.createSession(root, {
       agentId,
       mode: "plan",
+      modelId,
       title: `Subagent: ${prompt.slice(0, 40)}`,
     })
-    return this.run(child.id, { text: prompt, agentId, mode: "plan" }, 1)
+    try {
+      return await this.run(child.id, { text: prompt, agentId, mode: "plan", modelId }, 1, parentSignal)
+    } finally {
+      // Subagent transcripts are scratch work; keep them out of the session list.
+      this.store.deleteSession(child.id)
+    }
   }
 
   private modelMessages(sessionId: string): StreamInput["messages"] {
@@ -370,7 +432,7 @@ export class SessionRunner {
             content: [
               {
                 type: "tool_result",
-                id: part.toolCallId ?? "",
+                id: String(part.metadata.providerToolCallId ?? part.toolCallId ?? ""),
                 content: compactToolText(part.text),
                 ok: part.metadata.ok === true,
               },
@@ -386,7 +448,7 @@ export class SessionRunner {
         } else if (part.type === "tool_call") {
           content.push({
             type: "tool_call",
-            id: part.toolCallId ?? "",
+            id: String(part.metadata.providerToolCallId ?? part.toolCallId ?? ""),
             name: String(part.metadata.name ?? "tool"),
             args: safeJson(part.text),
           })

@@ -255,11 +255,15 @@ function lastUserText(input: StreamInput): string {
   return ""
 }
 
-async function createServiceSession(credentials: ServiceCredentials, signal: AbortSignal): Promise<string> {
+async function createServiceSession(
+  credentials: ServiceCredentials,
+  directory: string,
+  signal: AbortSignal,
+): Promise<string> {
   const response = await serviceFetch(credentials, "/api/session", {
     method: "POST",
     headers: { "content-type": "application/json" },
-    body: JSON.stringify({ directory: process.cwd(), title: "Lavocode" }),
+    body: JSON.stringify({ directory, title: "Lavocode" }),
     signal,
   })
   if (!response.ok) throw new Error(`OpenCode service returned HTTP ${response.status}`)
@@ -435,7 +439,7 @@ export async function* streamOpenCodeService(
   let usageEmitted = false
   let finishEmitted = false
   try {
-    sessionId = await createServiceSession(credentials, operation.signal)
+    sessionId = await createServiceSession(credentials, input.projectPath ?? process.cwd(), operation.signal)
     await selectServiceModel(credentials, sessionId, model, operation.signal)
     await prepareServiceSession(credentials, sessionId, operation.signal)
     await Bun.sleep(EVENT_SUBSCRIBE_DELAY_MS)

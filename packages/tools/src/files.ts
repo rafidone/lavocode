@@ -32,6 +32,15 @@ async function atomicWrite(path: string, content: string): Promise<void> {
   await rename(temp, path)
 }
 
+// String.prototype.replace treats `$&`, `$1`, and `$$` in the replacement as
+// patterns. Splitting on the literal match keeps user-provided replacement text
+// verbatim, which is what an exact text edit promises.
+function replaceOnce(text: string, oldString: string, newString: string): string {
+  const index = text.indexOf(oldString)
+  if (index === -1) return text
+  return text.slice(0, index) + newString + text.slice(index + oldString.length)
+}
+
 function numbered(text: string, offset: number): string {
   return text
     .split("\n")
@@ -81,7 +90,7 @@ export const editTool: ToolDefinition<typeof EditInput> = {
     const count = text.split(input.oldString).length - 1
     if (count === 0) throw new Error(`Block not found in ${input.path}`)
     if (count > 1) throw new Error(`Block is ambiguous in ${input.path} (${count} matches)`)
-    await atomicWrite(path, text.replace(input.oldString, input.newString))
+    await atomicWrite(path, replaceOnce(text, input.oldString, input.newString))
     return `Edited ${input.path}`
   },
 }
@@ -155,23 +164,72 @@ export const applyPatchTool: ToolDefinition<typeof ApplyPatchInput> = {
   },
   async execute(input, ctx) {
     const actions = parsePatch(input.patch)
+    const originals = new Map<string, string | undefined>()
+    const working = new Map<string, string | undefined>()
+    const order: string[] = []
+    const seen = new Set<string>()
+
+    const track = (path: string) => {
+      if (seen.has(path)) return
+      seen.add(path)
+      order.push(path)
+    }
+    // Read each path once, but validate every action against the content the
+    // patch has produced so far. Nothing is written until every action is known
+    // to apply, so a bad block cannot leave half a multi-file patch on disk.
+    const currentText = async (path: string): Promise<string | undefined> => {
+      if (!originals.has(path)) {
+        const file = Bun.file(path)
+        originals.set(path, (await file.exists()) ? await file.text() : undefined)
+      }
+      return working.has(path) ? working.get(path) : originals.get(path)
+    }
+
     for (const action of actions) {
       const path = resolveWithin(ctx.root, action.path)
+      track(path)
+      const current = await currentText(path)
       if (action.kind === "add") {
-        if (await Bun.file(path).exists()) throw new Error(`File already exists: ${action.path}`)
-        await atomicWrite(path, action.newString)
+        if (current !== undefined) throw new Error(`File already exists: ${action.path}`)
+        working.set(path, action.newString)
         continue
       }
-      const text = await Bun.file(path).text()
+      if (current === undefined) throw new Error(`File not found: ${action.path}`)
       if (action.kind === "delete") {
-        if (action.oldString && !text.includes(action.oldString))
+        if (action.oldString && !current.includes(action.oldString))
           throw new Error(`Patch block not found in ${action.path}`)
-        await unlink(path)
+        working.set(path, undefined)
         continue
       }
-      if (!text.includes(action.oldString)) throw new Error(`Patch block not found in ${action.path}`)
-      await atomicWrite(path, text.replace(action.oldString, action.newString))
+      const count = current.split(action.oldString).length - 1
+      if (count === 0) throw new Error(`Patch block not found in ${action.path}`)
+      if (count > 1) throw new Error(`Patch block is ambiguous in ${action.path} (${count} matches)`)
+      working.set(path, replaceOnce(current, action.oldString, action.newString))
     }
-    return `Applied patch to ${actions.length} file(s)`
+
+    const applied: string[] = []
+    try {
+      for (const path of order) {
+        const before = originals.get(path)
+        const after = working.get(path)
+        if (before === after) continue
+        if (after === undefined) await unlink(path)
+        else await atomicWrite(path, after)
+        applied.push(path)
+      }
+    } catch (error) {
+      // Put back every file that was already written before the failure.
+      for (const path of applied.reverse()) {
+        const before = originals.get(path)
+        try {
+          if (before === undefined) await unlink(path)
+          else await atomicWrite(path, before)
+        } catch {
+          // Best effort: keep the original failure and let the caller report it.
+        }
+      }
+      throw error
+    }
+    return `Applied patch to ${order.length} file(s)`
   },
 }

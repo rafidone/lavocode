@@ -353,22 +353,28 @@ export async function startService(options: ServiceOptions = {}): Promise<Lavoco
 
     const promptParams = matchPath(pathname, routes.sessionPrompt.path)
     if (promptParams && method === routes.sessionPrompt.method) {
+      // Parse the body before checking status: reading the request is async, so
+      // a concurrent prompt could start running in the meantime. Re-checking
+      // afterwards prevents admitting a prompt that this request can no longer
+      // execute, which used to leave a stale inbox row behind.
+      const raw = await readJson(request)
+      const input = routes.sessionPrompt.body!.parse(raw)
       const session = store.getSession(promptParams.id!)
       if (!session) return errorResponse("Session not found", 404)
-      if (session.status === "running") {
+      if (session.status === "running" || runner.busy(session.id)) {
         return errorResponse(
           `Session ${session.id} is already running. Interrupt it or wait for it to finish before sending another prompt.`,
           409,
         )
       }
-      const raw = await readJson(request)
-      const input = routes.sessionPrompt.body!.parse(raw)
       const prompt: PromptInput = {
         ...input,
         sessionId: session.id,
         projectPath: store.projectRoot(session.id)!,
       }
       store.enqueue(input.idempotencyKey ?? newId("inb"), session.id, "prompt", prompt)
+      // run() reserves the controller synchronously, so this request either
+      // starts the turn or is rejected before another handler can interleave.
       void runner.run(session.id, input as RunInput).catch((error) => {
         events.publish({
           type: "error.raised",
@@ -440,6 +446,7 @@ export async function startService(options: ServiceOptions = {}): Promise<Lavoco
     const shellParams = matchPath(pathname, routes.shell.path)
     if (shellParams && method === routes.shell.method) {
       const input = ShellInput.parse(await readJson(request))
+      if (input.sessionId && !store.getSession(input.sessionId)) return errorResponse("Session not found", 404)
       const cwd = resolve(input.path)
       try {
         await ensureDirectory(cwd)
@@ -450,6 +457,7 @@ export async function startService(options: ServiceOptions = {}): Promise<Lavoco
       const mode = input.sessionId ? (store.getSession(input.sessionId)?.mode ?? "build") : "build"
       const pattern = `bash(${input.command.trim()})`
       const decision = evaluatePermission(config, store, { sessionId, tool: "bash", pattern }, mode)
+      if (decision === "deny") return json({ ok: false, output: permissionReason(decision, pattern) })
       if (decision === "ask" && !input.sessionId) {
         return json({
           ok: false,
@@ -542,6 +550,7 @@ export async function startService(options: ServiceOptions = {}): Promise<Lavoco
   await Bun.write(paths.service, `${JSON.stringify(info, null, 2)}\n`, { mode: 0o600 })
   await chmod(paths.service, 0o600).catch(() => {})
 
+  let stopped = false
   return {
     server,
     info,
@@ -554,7 +563,10 @@ export async function startService(options: ServiceOptions = {}): Promise<Lavoco
       return runner.run(sessionId, input)
     },
     async stop() {
+      if (stopped) return
+      stopped = true
       server.stop(true)
+      store.close()
       await Bun.write(paths.service, "")
     },
   }

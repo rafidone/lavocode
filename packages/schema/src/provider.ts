@@ -23,6 +23,9 @@ export type MessageContent = z.infer<typeof MessageContent>
 
 export const StreamInput = z.object({
   modelId: z.string(),
+  // Directory the request is working in. Used by remote providers that create
+  // their own session and need the workspace root instead of the daemon cwd.
+  projectPath: z.string().optional(),
   system: z.string(),
   messages: z.array(
     z.object({

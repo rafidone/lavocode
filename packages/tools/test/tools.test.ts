@@ -65,6 +65,18 @@ describe("file tools", () => {
     expect(await Bun.file(join(dir, "src", "b.ts")).text()).toBe("const b = 3\n")
   })
 
+  test("treats replacement dollar patterns literally", async () => {
+    const { ctx, dir } = await setup()
+    await writeFile(join(dir, "src", "dollars.ts"), "const value = 1\n")
+    const edited = await executeTool(
+      editTool,
+      { path: "src/dollars.ts", oldString: "1", newString: "$& $1 $$ replacement" },
+      ctx,
+    )
+    expect(edited.ok).toBe(true)
+    expect(await Bun.file(join(dir, "src", "dollars.ts")).text()).toBe("const value = $& $1 $$ replacement\n")
+  })
+
   test("parses and applies patches", async () => {
     const { ctx, dir } = await setup()
     const patch = `*** Begin Patch
@@ -93,6 +105,21 @@ describe("search and shell tools", () => {
     const { ctx } = await setup()
     const result = await executeTool(bashTool, { command: "printf lavocode-test" }, ctx)
     expect(result.result).toContain("lavocode-test")
+  })
+
+  test("caps runaway output while the command is still running", async () => {
+    const { ctx } = await setup()
+    const result = await executeTool(bashTool, { command: "yes | head -c 2000000", timeoutMs: 10000 }, ctx)
+    expect(result.ok).toBe(true)
+    expect(result.result.length).toBeLessThan(70_000)
+    expect(result.result).toContain("truncated")
+  })
+
+  test("reports a timeout instead of hanging", async () => {
+    const { ctx } = await setup()
+    const result = await executeTool(bashTool, { command: "sleep 5", timeoutMs: 150 }, ctx)
+    expect(result.ok).toBe(true)
+    expect(result.result).toContain("timed out")
   })
 })
 
@@ -172,6 +199,67 @@ describe("apply_patch file operations", () => {
     expect(await Bun.file(join(dir, "src", "new.ts")).text()).toBe("export const added = true")
     expect(await Bun.file(join(dir, "src", "a.ts")).text()).toContain("const value = 9")
     expect(await Bun.file(join(dir, "src", "old.ts")).exists()).toBe(false)
+  })
+
+  test("rejects ambiguous patch blocks without writing", async () => {
+    const { ctx, dir } = await setup()
+    await writeFile(join(dir, "src", "dup.ts"), "same\nsame\n")
+    const patch = `*** Begin Patch
+*** Update File: src/dup.ts
+@@
+-same
++changed
+*** End Patch`
+    const result = await executeTool(applyPatchTool, { patch }, ctx)
+    expect(result.ok).toBe(false)
+    expect(result.result).toContain("ambiguous")
+    expect(await Bun.file(join(dir, "src", "dup.ts")).text()).toBe("same\nsame\n")
+  })
+
+  test("treats patch replacement dollar patterns literally", async () => {
+    const { ctx, dir } = await setup()
+    const patch = `*** Begin Patch
+*** Update File: src/a.ts
+@@
+-const value = 1
++const value = $& $1 $$
+*** End Patch`
+    const result = await executeTool(applyPatchTool, { patch }, ctx)
+    expect(result.ok).toBe(true)
+    expect(await Bun.file(join(dir, "src", "a.ts")).text()).toBe("const value = $& $1 $$\n")
+  })
+
+  test("validates every action before writing any file", async () => {
+    const { ctx, dir } = await setup()
+    await writeFile(join(dir, "src", "first.ts"), "one\n")
+    const patch = `*** Begin Patch
+*** Update File: src/first.ts
+@@
+-one
++two
+*** Update File: src/missing.ts
+@@
+-nope
++yep
+*** End Patch`
+    const result = await executeTool(applyPatchTool, { patch }, ctx)
+    expect(result.ok).toBe(false)
+    expect(result.result).toContain("File not found")
+    expect(await Bun.file(join(dir, "src", "first.ts")).text()).toBe("one\n")
+  })
+
+  test("rolls back earlier files when a later write fails", async () => {
+    const { ctx, dir } = await setup()
+    await writeFile(join(dir, "blocker"), "not a directory\n")
+    const patch = `*** Begin Patch
+*** Add File: src/rollback.ts
++written first
+*** Add File: blocker/child.ts
++should fail
+*** End Patch`
+    const result = await executeTool(applyPatchTool, { patch }, ctx)
+    expect(result.ok).toBe(false)
+    expect(await Bun.file(join(dir, "src", "rollback.ts")).exists()).toBe(false)
   })
 
   test("rejects patch paths that escape the workspace", async () => {

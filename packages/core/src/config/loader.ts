@@ -1,3 +1,4 @@
+import { rename } from "node:fs/promises"
 import { Config, type Config as ConfigType, defaultConfig } from "@lavocode/schema"
 import { paths } from "./paths.js"
 
@@ -59,26 +60,72 @@ function sanitizeProjectConfig(value: unknown): Record<string, unknown> {
   return out
 }
 
+async function quarantineConfig(path: string, reason: string): Promise<void> {
+  const backup = `${path}.corrupt-${Date.now()}`
+  try {
+    await rename(path, backup)
+    console.warn(`lavocode: ignored invalid config at ${path} (${reason}); moved it to ${backup}`)
+  } catch (error) {
+    console.warn(
+      `lavocode: ignored invalid config at ${path} (${reason}); could not move it: ${
+        error instanceof Error ? error.message : String(error)
+      }`,
+    )
+  }
+}
+
 async function readJson(path: string): Promise<Record<string, unknown> | undefined> {
   const file = Bun.file(path)
   if (!(await file.exists())) return undefined
-  return (await file.json()) as Record<string, unknown>
+  try {
+    const value: unknown = await file.json()
+    if (!value || typeof value !== "object" || Array.isArray(value)) {
+      throw new Error("config must contain a JSON object")
+    }
+    return value as Record<string, unknown>
+  } catch (error) {
+    await quarantineConfig(path, error instanceof Error ? error.message : String(error))
+    return undefined
+  }
+}
+
+function parseWithDefaults(raw: Record<string, unknown>): ConfigType {
+  return Config.parse(interpolate(merge(defaultConfig() as unknown as Record<string, unknown>, raw)))
 }
 
 export async function loadConfig(projectRoot?: string): Promise<ConfigType> {
   await Bun.$`mkdir -p ${paths.home} ${paths.logs} ${paths.checkpoints}`.quiet()
   let raw: Record<string, unknown> = {}
   const user = await readJson(paths.config)
-  if (user) raw = merge(raw, user)
+  if (user) {
+    try {
+      // Validate the user file in isolation so a bad value cannot discard a
+      // valid project config or prevent the service from starting.
+      parseWithDefaults(user)
+      raw = merge(raw, user)
+    } catch (error) {
+      await quarantineConfig(paths.config, error instanceof Error ? error.message : String(error))
+    }
+  }
   if (projectRoot) {
-    const project = await readJson(paths.projectConfig(projectRoot))
-    if (project) raw = merge(raw, sanitizeProjectConfig(project))
+    const projectConfig = paths.projectConfig(projectRoot)
+    const project = await readJson(projectConfig)
+    if (project) {
+      const sanitized = sanitizeProjectConfig(project)
+      try {
+        parseWithDefaults(merge(raw, sanitized))
+        raw = merge(raw, sanitized)
+      } catch (error) {
+        await quarantineConfig(projectConfig, error instanceof Error ? error.message : String(error))
+      }
+    }
   }
-  if (!raw.installId) {
-    raw.installId = crypto.randomUUID()
-    await saveConfig(Config.parse(interpolate(merge(defaultConfig() as unknown as Record<string, unknown>, raw))))
+  const config = parseWithDefaults(raw)
+  if (!config.installId) {
+    config.installId = crypto.randomUUID()
+    await saveConfig(config)
   }
-  return Config.parse(interpolate(merge(defaultConfig() as unknown as Record<string, unknown>, raw)))
+  return config
 }
 
 export async function saveConfig(config: ConfigType): Promise<void> {

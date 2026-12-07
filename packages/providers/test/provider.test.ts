@@ -3,6 +3,7 @@ import { defaultConfig, type StreamChunk, type StreamInput } from "@lavocode/sch
 import { streamTimeoutMs } from "../src/abort.js"
 import { anthropic } from "../src/anthropic.js"
 import { gemini } from "../src/gemini.js"
+import { clearOpenCodeServiceCache, streamOpenCodeService } from "../src/opencode-service.js"
 import { ollama } from "../src/ollama.js"
 import {
   checkConnection,
@@ -56,6 +57,71 @@ describe("provider registry", () => {
       expect(chunks.some((chunk) => chunk.type === "tool_call.start" && chunk.name === "read")).toBe(true)
       expect(chunks.some((chunk) => chunk.type === "tool_call.delta" && chunk.argsDelta.includes("a.ts"))).toBe(true)
       expect(chunks.some((chunk) => chunk.type === "finish" && chunk.reason === "tool_calls")).toBe(true)
+    } finally {
+      server.stop(true)
+    }
+  })
+
+  test("flushes a trailing SSE frame without a blank line", async () => {
+    const server = Bun.serve({
+      port: 0,
+      fetch() {
+        return new Response(`data: {"choices":[{"delta":{"content":"tail"}}]}`, {
+          headers: { "content-type": "text/event-stream" },
+        })
+      },
+    })
+    try {
+      const config = { ...defaultConfig(), gatewayURL: server.url.toString().replace(/\/$/, "") }
+      const chunks: StreamChunk[] = []
+      for await (const chunk of streamModel(
+        {
+          modelId: "lavocode/free-default",
+          system: "system",
+          messages: [{ role: "user", content: [{ type: "text", text: "hi" }] }],
+          tools: [],
+        },
+        config,
+      )) {
+        chunks.push(chunk)
+      }
+      expect(chunks).toContainEqual({ type: "text.delta", text: "tail" })
+    } finally {
+      server.stop(true)
+    }
+  })
+
+  test("assigns unique ids to multiple Ollama tool calls in one chunk", async () => {
+    const server = Bun.serve({
+      port: 0,
+      fetch() {
+        return new Response(
+          `${JSON.stringify({
+            message: {
+              tool_calls: [
+                { function: { name: "read", arguments: { path: "a.ts" } } },
+                { function: { name: "read", arguments: { path: "b.ts" } } },
+              ],
+            },
+            done: true,
+          })}\n`,
+        )
+      },
+    })
+    try {
+      const chunks: StreamChunk[] = []
+      for await (const chunk of ollama({
+        provider: "ollama",
+        model: "test",
+        input: { modelId: "ollama:test", system: "", messages: [], tools: [] },
+        config: defaultConfig(),
+        baseURL: server.url.toString().replace(/\/$/, ""),
+      })) {
+        chunks.push(chunk)
+      }
+      const ids = chunks.flatMap((chunk) => (chunk.type === "tool_call.start" ? [chunk.id] : []))
+      expect(ids).toHaveLength(2)
+      expect(new Set(ids).size).toBe(2)
     } finally {
       server.stop(true)
     }
@@ -700,4 +766,55 @@ describe("provider registry", () => {
       server.stop(true)
     }
   }, 10_000)
+
+  test("creates OpenCode service sessions in the project directory", async () => {
+    let directory: string | undefined
+    const server = Bun.serve({
+      port: 0,
+      async fetch(request) {
+        const url = new URL(request.url)
+        if (!request.headers.get("authorization")?.startsWith("Basic ")) {
+          return new Response("unauthorized", { status: 401 })
+        }
+        if (url.pathname === "/api/config") return Response.json({})
+        if (url.pathname === "/api/session" && request.method === "POST") {
+          const body = (await request.json()) as { directory?: string }
+          directory = body.directory
+          return Response.json({ data: { id: "ses_project" } })
+        }
+        return new Response("not found", { status: 404 })
+      },
+    })
+    const previousURL = process.env.OPENCODE_SERVICE_URL
+    const previousPassword = process.env.OPENCODE_SERVICE_PASSWORD
+    process.env.OPENCODE_SERVICE_URL = server.url.toString().replace(/\/$/, "")
+    process.env.OPENCODE_SERVICE_PASSWORD = "test-password"
+    clearOpenCodeServiceCache()
+    try {
+      const chunks: StreamChunk[] = []
+      // The later endpoints are deliberately missing, so the stream ends with an
+      // error once the session has been created. Only the directory matters here.
+      for await (const chunk of streamOpenCodeService(
+        "big-pickle",
+        {
+          modelId: "opencode:big-pickle",
+          projectPath: "/tmp/lavocode-project-root",
+          system: "system",
+          messages: [{ role: "user", content: [{ type: "text", text: "hi" }] }],
+          tools: [],
+        },
+        defaultConfig(),
+      )) {
+        chunks.push(chunk)
+      }
+      expect(directory).toBe("/tmp/lavocode-project-root")
+    } finally {
+      if (previousURL === undefined) delete process.env.OPENCODE_SERVICE_URL
+      else process.env.OPENCODE_SERVICE_URL = previousURL
+      if (previousPassword === undefined) delete process.env.OPENCODE_SERVICE_PASSWORD
+      else process.env.OPENCODE_SERVICE_PASSWORD = previousPassword
+      clearOpenCodeServiceCache()
+      server.stop(true)
+    }
+  })
 })

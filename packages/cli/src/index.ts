@@ -2,7 +2,7 @@ import { homedir } from "node:os"
 import { basename, join, resolve } from "node:path"
 import { fileURLToPath } from "node:url"
 import { LavocodeClient } from "@lavocode/client"
-import { ProviderId, VERSION, type Event } from "@lavocode/schema"
+import { ProviderId, VERSION } from "@lavocode/schema"
 import { readServiceInfo, startService, type LavocodeService } from "@lavocode/server"
 
 const args = process.argv.slice(2)
@@ -266,39 +266,51 @@ async function commandRun(rest: string[]) {
   await withConnection(projectPath, async ({ client }) => {
     const session = await client.createSession({ projectPath })
     const controller = new AbortController()
-    const iterator = client.events(controller.signal)[Symbol.asyncIterator]()
-    let pending = iterator.next()
+    let received = false
+    let markReady: (() => void) | undefined
+    const ready = new Promise<void>((resolve) => {
+      markReady = resolve
+    })
+    const consume = (async () => {
+      try {
+        for await (const event of client.events(controller.signal)) {
+          markReady?.()
+          markReady = undefined
+          if ("sessionId" in event && event.sessionId && event.sessionId !== session.id) continue
+          if (event.type === "model.stream.delta") {
+            received = true
+            process.stdout.write(event.text)
+          }
+          if (event.type === "tool.call.started") {
+            process.stderr.write(`\n[${event.call.label}] ${JSON.stringify(event.call.args)}\n`)
+          }
+          if (event.type === "permission.requested") {
+            await client.answerPermission(event.request.id, {
+              decision: autoApprove ? "allow" : "deny",
+              remember: false,
+            })
+          }
+          if (event.type === "error.raised") process.stderr.write(`\nerror: ${event.message}\n`)
+        }
+      } catch (error) {
+        if (!controller.signal.aborted) throw error
+      }
+    })()
+
+    // Subscribe before prompting so the first deltas are not missed, but never
+    // wait forever if the event stream itself fails to open.
+    await Promise.race([ready, consume])
     await client.prompt(session.id, { text })
 
-    let started = false
-    let received = false
+    // Poll the authoritative session status as a fallback. If a terminal event
+    // is dropped or missed, the CLI still exits instead of hanging on `pending`.
     while (true) {
-      const result = await pending
-      if (result.done) break
-      const event: Event = result.value
-      if ("sessionId" in event && event.sessionId && event.sessionId !== session.id) {
-        pending = iterator.next()
-        continue
-      }
-      if (event.type === "session.status" && event.status === "running") started = true
-      if (event.type === "model.stream.delta") {
-        received = true
-        process.stdout.write(event.text)
-      }
-      if (event.type === "tool.call.started") {
-        process.stderr.write(`\n[${event.call.label}] ${JSON.stringify(event.call.args)}\n`)
-      }
-      if (event.type === "permission.requested") {
-        await client.answerPermission(event.request.id, {
-          decision: autoApprove ? "allow" : "deny",
-          remember: false,
-        })
-      }
-      if (event.type === "error.raised") process.stderr.write(`\nerror: ${event.message}\n`)
-      if (started && event.type === "session.status" && event.status !== "running") break
-      pending = iterator.next()
+      const current = await client.getSession(session.id)
+      if (current.session.status !== "running") break
+      await Bun.sleep(200)
     }
     controller.abort()
+    await consume
     if (!received) process.stdout.write("\n(no output)\n")
     else process.stdout.write("\n")
   })

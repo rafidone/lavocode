@@ -160,4 +160,10 @@ describe("SessionStore", () => {
     expect(store.pending(session.id)).toEqual([])
     expect(store.deleteSession(session.id)).toBe(false)
   })
+
+  test("closing the store is idempotent", async () => {
+    const { store } = await setup()
+    store.close()
+    expect(() => store.close()).not.toThrow()
+  })
 })

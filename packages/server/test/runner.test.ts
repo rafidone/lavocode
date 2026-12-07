@@ -3,7 +3,7 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { defaultConfig, type Event } from "@lavocode/schema"
-import { EventBus, PermissionBroker, SessionStore } from "@lavocode/core"
+import { admitPrompt, EventBus, PermissionBroker, SessionStore } from "@lavocode/core"
 import { SessionRunner } from "../src/runner.js"
 
 const dirs: string[] = []
@@ -114,6 +114,7 @@ describe("SessionRunner", () => {
       inputTokens: 11,
       outputTokens: 7,
     })
+    expect(store.pending(session.id)).toEqual([])
   })
 
   test("reports an actionable error when the Lavocode gateway is unreachable", async () => {
@@ -206,5 +207,214 @@ describe("SessionRunner", () => {
       }),
     )
     expect(store.getSession(session.id)?.status).toBe("idle")
+  })
+
+  test("uses the current prompt instead of replacing it with a stale inbox row", async () => {
+    const project = await mkdtemp(join(tmpdir(), "lavocode-runner-project-"))
+    const home = await mkdtemp(join(tmpdir(), "lavocode-runner-home-"))
+    dirs.push(project, home)
+    let lastUser = ""
+
+    server = Bun.serve({
+      port: 0,
+      async fetch(request) {
+        const pathname = new URL(request.url).pathname
+        if (pathname === "/v1/models") {
+          return Response.json({ data: [{ id: "free-default", context_length: 128000 }] })
+        }
+        if (pathname !== "/v1/chat/completions") return new Response("not found", { status: 404 })
+        const body = (await request.json()) as { messages?: Array<{ role?: string; content?: unknown }> }
+        for (const message of body.messages ?? []) {
+          if (message.role !== "user" || typeof message.content !== "string") continue
+          lastUser = message.content
+        }
+        return new Response(
+          sse({ choices: [{ delta: { content: "ok" } }] }) +
+            sse({ choices: [{ delta: {}, finish_reason: "stop" }] }) +
+            "data: [DONE]\n\n",
+          { headers: { "content-type": "text/event-stream" } },
+        )
+      },
+    })
+
+    const config = {
+      ...defaultConfig(),
+      permissions: { default: "allow" as const },
+      defaultModel: "lavocode/free-default",
+      gatewayURL: server.url.toString().replace(/\/$/, ""),
+    }
+    const bus = new EventBus()
+    const store = new SessionStore(join(home, "test.db"), (event) => bus.publish(event))
+    stores.push(store)
+    const session = store.createSession(project, { modelId: "lavocode/free-default" })
+    const runner = new SessionRunner(config, store, bus, new PermissionBroker(config, store, bus))
+    admitPrompt(store, { sessionId: session.id, projectPath: project, text: "stale prompt", agentId: "build" })
+
+    await runner.run(session.id, { text: "fresh prompt" })
+
+    expect(lastUser).toBe("fresh prompt")
+    expect(store.pending(session.id)).toEqual([])
+  })
+
+  test("cleans up subagent sessions and returns their result", async () => {
+    const project = await mkdtemp(join(tmpdir(), "lavocode-runner-project-"))
+    const home = await mkdtemp(join(tmpdir(), "lavocode-runner-home-"))
+    dirs.push(project, home)
+    let requests = 0
+
+    server = Bun.serve({
+      port: 0,
+      async fetch(request) {
+        const pathname = new URL(request.url).pathname
+        if (pathname === "/v1/models") {
+          return Response.json({ data: [{ id: "free-default", context_length: 128000 }] })
+        }
+        if (pathname !== "/v1/chat/completions") return new Response("not found", { status: 404 })
+        requests++
+        if (requests === 1) {
+          return new Response(
+            sse({
+              choices: [
+                {
+                  delta: {
+                    tool_calls: [
+                      {
+                        index: 0,
+                        id: "call_task",
+                        function: {
+                          name: "task",
+                          arguments: JSON.stringify({ prompt: "research the codebase", agent: "general" }),
+                        },
+                      },
+                    ],
+                  },
+                },
+              ],
+            }) +
+              sse({ choices: [{ delta: {}, finish_reason: "tool_calls" }] }) +
+              "data: [DONE]\n\n",
+            { headers: { "content-type": "text/event-stream" } },
+          )
+        }
+        const text = requests === 2 ? "child answer" : "parent done"
+        return new Response(
+          sse({ choices: [{ delta: { content: text } }] }) +
+            sse({ choices: [{ delta: {}, finish_reason: "stop" }] }) +
+            "data: [DONE]\n\n",
+          { headers: { "content-type": "text/event-stream" } },
+        )
+      },
+    })
+
+    const config = {
+      ...defaultConfig(),
+      permissions: { default: "allow" as const },
+      defaultModel: "lavocode/free-default",
+      gatewayURL: server.url.toString().replace(/\/$/, ""),
+    }
+    const bus = new EventBus()
+    const store = new SessionStore(join(home, "test.db"), (event) => bus.publish(event))
+    stores.push(store)
+    const session = store.createSession(project, { modelId: "lavocode/free-default" })
+    const runner = new SessionRunner(config, store, bus, new PermissionBroker(config, store, bus))
+
+    const output = await runner.run(session.id, { text: "delegate this" })
+
+    expect(output).toBe("parent done")
+    expect(requests).toBe(3)
+    expect(store.detail(session.id)?.parts.find((part) => part.type === "tool_result")?.text).toBe("child answer")
+    expect(store.listSessions({ all: true }).some((item) => item.title.startsWith("Subagent:"))).toBe(false)
+    expect(store.pending(session.id)).toEqual([])
+  })
+
+  test("handles repeated provider tool_call ids across turns", async () => {
+    const project = await mkdtemp(join(tmpdir(), "lavocode-runner-project-"))
+    const home = await mkdtemp(join(tmpdir(), "lavocode-runner-home-"))
+    dirs.push(project, home)
+    await writeFile(join(project, "a.txt"), "hello\n")
+
+    let requests = 0
+    server = Bun.serve({
+      port: 0,
+      async fetch(request) {
+        const pathname = new URL(request.url).pathname
+        if (pathname === "/v1/models") {
+          return Response.json({ data: [{ id: "free-default", context_length: 128000 }] })
+        }
+        if (pathname !== "/v1/chat/completions") return new Response("not found", { status: 404 })
+        requests++
+        if (requests === 1) {
+          return new Response(
+            sse({
+              choices: [
+                {
+                  delta: {
+                    tool_calls: [
+                      {
+                        index: 0,
+                        id: "call_dup",
+                        function: { name: "read", arguments: JSON.stringify({ path: "a.txt" }) },
+                      },
+                    ],
+                  },
+                },
+              ],
+            }) +
+              sse({ choices: [{ delta: {}, finish_reason: "tool_calls" }] }) +
+              "data: [DONE]\n\n",
+            { headers: { "content-type": "text/event-stream" } },
+          )
+        }
+        if (requests === 2) {
+          return new Response(
+            sse({
+              choices: [
+                {
+                  delta: {
+                    tool_calls: [
+                      {
+                        index: 0,
+                        id: "call_dup",
+                        function: { name: "read", arguments: JSON.stringify({ path: "a.txt" }) },
+                      },
+                    ],
+                  },
+                },
+              ],
+            }) +
+              sse({ choices: [{ delta: {}, finish_reason: "tool_calls" }] }) +
+              "data: [DONE]\n\n",
+            { headers: { "content-type": "text/event-stream" } },
+          )
+        }
+        return new Response(
+          sse({ choices: [{ delta: { content: "done" } }] }) +
+            sse({ choices: [{ delta: {}, finish_reason: "stop" }] }) +
+            "data: [DONE]\n\n",
+          { headers: { "content-type": "text/event-stream" } },
+        )
+      },
+    })
+
+    const config = {
+      ...defaultConfig(),
+      permissions: { default: "allow" as const },
+      defaultModel: "lavocode/free-default",
+      gatewayURL: server.url.toString().replace(/\/$/, ""),
+    }
+    const bus = new EventBus()
+    const store = new SessionStore(join(home, "test.db"), (event) => bus.publish(event))
+    stores.push(store)
+    const session = store.createSession(project, { modelId: "lavocode/free-default" })
+    const runner = new SessionRunner(config, store, bus, new PermissionBroker(config, store, bus))
+
+    const output = await runner.run(session.id, { text: "read it twice" })
+
+    expect(output).toBe("done")
+    expect(requests).toBe(3)
+    const detail = store.detail(session.id)
+    expect(detail?.toolCalls).toHaveLength(2)
+    expect(new Set(detail?.toolCalls.map((call) => call.id)).size).toBe(2)
+    expect(store.pending(session.id)).toEqual([])
   })
 })

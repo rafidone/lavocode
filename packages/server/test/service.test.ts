@@ -300,6 +300,46 @@ describe("local service", () => {
       body: JSON.stringify({ path: projectPath, command: "rm -rf /tmp/lavocode-should-not-exist" }),
     })
     expect(await denied.json()).toMatchObject({ ok: false })
+
+    const missingSession = await fetch(`${service.info.url}/shell`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ path: projectPath, command: "pwd", sessionId: "ses_missing" }),
+    })
+    expect(missingSession.status).toBe(404)
+  })
+
+  test("does not execute shell commands denied by permission rules", async () => {
+    home = await mkdtemp(join(tmpdir(), "lavocode-service-"))
+    process.env.LAVOCODE_HOME = home
+    const projectPath = await mkdtemp(join(tmpdir(), "lavocode-shell-deny-"))
+    projects.push(projectPath)
+    const config = defaultConfig()
+    config.permissions = { default: "deny" }
+    service = await startService({ projectPath, config, token: "test-token", port: 0 })
+    const headers = { authorization: "Bearer test-token", "content-type": "application/json" }
+
+    const denied = await fetch(`${service.info.url}/shell`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ path: projectPath, command: "touch denied-marker" }),
+    })
+    expect(denied.status).toBe(200)
+    expect(await denied.json()).toMatchObject({ ok: false })
+    expect(await Bun.file(join(projectPath, "denied-marker")).exists()).toBe(false)
+  })
+
+  test("stop closes the session store and can be called twice", async () => {
+    home = await mkdtemp(join(tmpdir(), "lavocode-service-"))
+    process.env.LAVOCODE_HOME = home
+    const projectPath = await mkdtemp(join(tmpdir(), "lavocode-service-stop-"))
+    projects.push(projectPath)
+    service = await startService({ projectPath, config: defaultConfig(), token: "test-token", port: 0 })
+    const store = service.store
+    await service.stop()
+    expect(() => store.latestEventSeq()).toThrow()
+    await expect(service.stop()).resolves.toBeUndefined()
+    service = undefined
   })
 
   test("rejects a prompt for a running session with 409 and keeps interrupt/clear working", async () => {

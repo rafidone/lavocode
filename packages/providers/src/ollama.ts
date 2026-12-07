@@ -77,7 +77,9 @@ export async function* ollama(ctx: ProviderContext): AsyncGenerator<StreamChunk>
         if ((payload.message?.tool_calls?.length ?? 0) > 0) sawToolCall = true
         for (const call of payload.message?.tool_calls ?? []) {
           const name = call.function?.name ?? "tool"
-          const id = `ollama_${name}_${Date.now()}`
+          // Date.now() alone collides when the model requests several calls in
+          // one chunk. The runner keys tool calls by id, so each must be unique.
+          const id = `ollama_${name}_${crypto.randomUUID()}`
           const args = JSON.stringify(call.function?.arguments ?? {})
           yield { type: "tool_call.start", id, name }
           if (args !== "{}") yield { type: "tool_call.delta", id, argsDelta: args }

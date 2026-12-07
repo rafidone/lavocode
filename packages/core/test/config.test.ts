@@ -1,8 +1,8 @@
 import { afterEach, describe, expect, test } from "bun:test"
 import { mkdtemp, rm } from "node:fs/promises"
 import { tmpdir } from "node:os"
-import { join } from "node:path"
-import { mkdir, stat, writeFile } from "node:fs/promises"
+import { dirname, join } from "node:path"
+import { mkdir, readdir, stat, writeFile } from "node:fs/promises"
 
 const dirs: string[] = []
 
@@ -80,5 +80,53 @@ describe("config loader", () => {
     expect(config.permissions.default).toBe("deny")
     expect(config.providers.openrouter).toBeUndefined()
     expect(config.defaultModel).toBe("lavocode/free-flash")
+  })
+
+  test("recovers from malformed JSON by preserving the file and using defaults", async () => {
+    const { loadConfig, paths } = await loadFresh()
+    const bad = '{ "defaultModel": "broken" '
+    await writeFile(paths.config, bad)
+
+    const warnings: string[] = []
+    const originalWarn = console.warn
+    console.warn = (...args: unknown[]) => {
+      warnings.push(args.map((value) => String(value)).join(" "))
+    }
+    try {
+      const config = await loadConfig()
+      expect(config.defaultModel).toBe("opencode:big-pickle")
+      expect(config.installId).toBeString()
+    } finally {
+      console.warn = originalWarn
+    }
+
+    expect(warnings.some((warning) => warning.includes("invalid config"))).toBe(true)
+    const files = await readdir(dirname(paths.config))
+    const backup = files.find((file) => file.startsWith("config.json.corrupt-"))
+    expect(backup).toBeDefined()
+    expect(await Bun.file(join(dirname(paths.config), backup!)).text()).toBe(bad)
+  })
+
+  test("recovers from schema-invalid values by quarantining the config", async () => {
+    const { loadConfig, paths } = await loadFresh()
+    await writeFile(paths.config, JSON.stringify({ maxSteps: 0, defaultModel: "openai:gpt-4o-mini" }))
+
+    const warnings: string[] = []
+    const originalWarn = console.warn
+    console.warn = (...args: unknown[]) => {
+      warnings.push(args.map((value) => String(value)).join(" "))
+    }
+    let config
+    try {
+      config = await loadConfig()
+    } finally {
+      console.warn = originalWarn
+    }
+
+    expect(config?.maxSteps).toBe(40)
+    expect(config?.defaultModel).toBe("opencode:big-pickle")
+    expect(warnings.some((warning) => warning.includes("invalid config"))).toBe(true)
+    const files = await readdir(dirname(paths.config))
+    expect(files.some((file) => file.startsWith("config.json.corrupt-"))).toBe(true)
   })
 })

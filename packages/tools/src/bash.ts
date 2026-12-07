@@ -26,10 +26,15 @@ export const bashTool: ToolDefinition<typeof BashInput> = {
   async execute(input, ctx) {
     const cwd = resolveWithin(ctx.root, input.cwd ?? ".")
     const controller = new AbortController()
-    const timeout = setTimeout(() => controller.abort(), input.timeoutMs)
+    let timedOut = false
+    const timeout = setTimeout(() => {
+      timedOut = true
+      controller.abort()
+    }, input.timeoutMs)
     const onAbort = () => controller.abort()
     ctx.signal?.addEventListener("abort", onAbort, { once: true })
     let output = ""
+    let truncated = false
     try {
       const proc = Bun.spawn(["bash", "-lc", input.command], {
         cwd,
@@ -38,17 +43,63 @@ export const bashTool: ToolDefinition<typeof BashInput> = {
         signal: controller.signal,
         env: { ...process.env, LAVOCODE_ACTIVE: "1" },
       })
-      const [stdout, stderr] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text()])
+      // Bound captured output while the command is still running. Buffering the
+      // full stdout/stderr first lets a runaway command exhaust process memory
+      // long before the MAX_OUTPUT trim below has a chance to run.
+      let remaining = MAX_OUTPUT
+      const capture = async (stream: ReadableStream<Uint8Array>): Promise<string> => {
+        const reader = stream.getReader()
+        const decoder = new TextDecoder()
+        let text = ""
+        try {
+          while (true) {
+            const { done, value } = await reader.read()
+            if (done) break
+            const chunk = decoder.decode(value, { stream: true })
+            if (remaining <= 0) {
+              truncated = true
+              proc.kill()
+              break
+            }
+            const slice = chunk.length > remaining ? chunk.slice(0, remaining) : chunk
+            text += slice
+            remaining -= slice.length
+            if (slice.length < chunk.length) {
+              truncated = true
+              proc.kill()
+              break
+            }
+          }
+        } finally {
+          try {
+            await reader.cancel()
+          } catch {
+            // The stream may already be closed after the process is killed.
+          }
+        }
+        return text
+      }
+      const [stdout, stderr] = await Promise.all([capture(proc.stdout), capture(proc.stderr)])
       const exit = await proc.exited
-      output = `${stdout}${stderr ? `\n${stderr}` : ""}`.trim()
-      if (exit !== 0) output += `\n\nexit code: ${exit}`
+      if (timedOut) {
+        // Aborting the spawn kills the child, so `proc.exited` resolves with a
+        // signal exit code instead of rejecting. Report the timeout explicitly.
+        output = `Command timed out after ${input.timeoutMs}ms`
+      } else if (controller.signal.aborted) {
+        output = "Command interrupted"
+      } else {
+        output = `${stdout}${stderr ? `\n${stderr}` : ""}`.trim()
+        if (exit !== 0 && !truncated) output += `\n\nexit code: ${exit}`
+      }
     } catch (error) {
-      output = controller.signal.aborted ? "Command interrupted" : `Command failed: ${String(error)}`
+      if (timedOut) output = `Command timed out after ${input.timeoutMs}ms`
+      else if (controller.signal.aborted) output = "Command interrupted"
+      else output = `Command failed: ${String(error)}`
     } finally {
       clearTimeout(timeout)
       ctx.signal?.removeEventListener("abort", onAbort)
     }
-    const trimmed = output.length > MAX_OUTPUT ? `${output.slice(0, MAX_OUTPUT)}\n...[truncated]` : output
+    const trimmed = truncated || output.length > MAX_OUTPUT ? `${output.slice(0, MAX_OUTPUT)}\n...[truncated]` : output
     return redactText(trimmed)
   },
 }
