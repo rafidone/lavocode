@@ -333,7 +333,7 @@ function inlineSpans(line: string, color: string): StyledSpan[] {
       break
     }
     if (start > cursor) spans.push({ text: line.slice(cursor, start), color })
-    spans.push({ text: line.slice(start, end + 1), color: theme.syntaxString })
+    spans.push({ text: line.slice(start + 1, end), color: theme.syntaxString })
     cursor = end + 1
   }
   return spans.length > 0 ? spans : [{ text: "", color }]
@@ -359,15 +359,90 @@ function parseRichText(text: string): RichSegment[] {
       .replace(/^\./, "")
     const end = text.indexOf("```", headerEnd + 1)
     const code = (end >= 0 ? text.slice(headerEnd + 1, end) : text.slice(headerEnd + 1)).replace(/\n$/, "")
-    segments.push({ type: "code", language: language || "code", code })
+    segments.push({ type: "code", language: language || "text", code })
     cursor = end >= 0 ? end + 3 : text.length
   }
   if (cursor < text.length) segments.push({ type: "text", text: text.slice(cursor) })
   return segments.length > 0 ? segments : [{ type: "text", text: "" }]
 }
 
+type MarkdownLine =
+  | { kind: "blank" }
+  | { kind: "heading"; level: number; text: string }
+  | { kind: "list"; marker: string; text: string }
+  | { kind: "quote"; text: string }
+  | { kind: "rule" }
+  | { kind: "text"; text: string }
+
+function parseMarkdownLine(line: string): MarkdownLine {
+  if (!line.trim()) return { kind: "blank" }
+  const heading = /^(#{1,6})\s+(.*)$/.exec(line)
+  if (heading) return { kind: "heading", level: heading[1]!.length, text: heading[2] ?? "" }
+  if (/^(-{3,}|\*{3,}|_{3,})$/.test(line.trim())) return { kind: "rule" }
+  const list = /^(\s*)([-*]|\d+\.)\s+(.*)$/.exec(line)
+  if (list) return { kind: "list", marker: list[2] ?? "-", text: list[3] ?? "" }
+  const quote = /^>\s?(.*)$/.exec(line)
+  if (quote) return { kind: "quote", text: quote[1] ?? "" }
+  return { kind: "text", text: line }
+}
+
+function MarkdownTextLine(props: { line: MarkdownLine; color?: string }) {
+  const base = () => props.color ?? theme.text
+  const line = props.line
+  if (line.kind === "blank") return <box height={1} />
+  if (line.kind === "rule") {
+    return (
+      <box height={1} flexDirection="row">
+        <text fg={theme.divider}>{"─".repeat(24)}</text>
+      </box>
+    )
+  }
+  if (line.kind === "heading") {
+    const fg = line.level <= 2 ? theme.greeting : theme.accent
+    const prefix = `${"#".repeat(line.level)} `
+    return (
+      <text wrapMode="word">
+        <span style={{ fg, attributes: TextAttributes.BOLD }}>{prefix}</span>
+        <For each={inlineSpans(line.text, fg)}>
+          {(span) => <span style={{ fg: span.color, attributes: TextAttributes.BOLD }}>{span.text}</span>}
+        </For>
+      </text>
+    )
+  }
+  if (line.kind === "list") {
+    return (
+      <box flexDirection="row" gap={1}>
+        <text fg={theme.accent}>{line.marker}</text>
+        <text fg={base()} wrapMode="word">
+          <For each={inlineSpans(line.text, base())}>
+            {(span) => <span style={{ fg: span.color }}>{span.text}</span>}
+          </For>
+        </text>
+      </box>
+    )
+  }
+  if (line.kind === "quote") {
+    return (
+      <box flexDirection="row" gap={1}>
+        <text fg={theme.borderStrong}>│</text>
+        <text fg={theme.textMuted} wrapMode="word">
+          <For each={inlineSpans(line.text, theme.textMuted)}>
+            {(span) => <span style={{ fg: span.color }}>{span.text}</span>}
+          </For>
+        </text>
+      </box>
+    )
+  }
+  return (
+    <text fg={base()} wrapMode="word">
+      <For each={inlineSpans(line.text, base())}>{(span) => <span style={{ fg: span.color }}>{span.text}</span>}</For>
+    </text>
+  )
+}
+
 function CodeCard(props: { language: string; code: string }) {
-  const lines = () => textLines(props.code).slice(0, 40)
+  const lines = () => textLines(props.code).slice(0, 120)
+  const label = () => (props.language?.trim() && props.language !== "code" ? props.language.trim() : "code")
   return (
     <box
       flexDirection="column"
@@ -377,18 +452,25 @@ function CodeCard(props: { language: string; code: string }) {
       borderColor={theme.codeBorder}
       paddingLeft={1}
       paddingRight={1}
+      marginTop={0}
+      marginBottom={0}
     >
-      <box height={1} flexDirection="row" justifyContent="space-between">
-        <text fg={theme.syntaxType}>{props.language}</text>
-        <text fg={theme.codeGutter}>{"─".repeat(12)}</text>
+      <box height={1} flexDirection="row" justifyContent="space-between" alignItems="center">
+        <box flexDirection="row" gap={1}>
+          <text fg={theme.accent} attributes={TextAttributes.BOLD}>
+            {label()}
+          </text>
+          <text fg={theme.codeGutter}>snippet</text>
+        </box>
+        <text fg={theme.codeGutter}>{`${lines().length} line${lines().length === 1 ? "" : "s"}`}</text>
       </box>
       <For each={lines()}>
         {(line, index) => (
-          <box height={1} flexDirection="row" gap={1}>
+          <box flexDirection="row" gap={1}>
             <text fg={theme.codeGutter}>{String(index() + 1).padStart(2, " ")}</text>
-            <box flexDirection="row">
-              <For each={highlightLine(line)}>{(span) => <text fg={span.color}>{span.text}</text>}</For>
-            </box>
+            <text>
+              <For each={highlightLine(line)}>{(span) => <span style={{ fg: span.color }}>{span.text}</span>}</For>
+            </text>
           </box>
         )}
       </For>
@@ -406,21 +488,7 @@ function RichText(props: { text: string; color?: string }) {
             <CodeCard language={segment.language} code={segment.code} />
           ) : (
             <For each={textLines(segment.text)}>
-              {(line) =>
-                line.length === 0 ? (
-                  <box height={1} />
-                ) : (
-                  // One wrapping text buffer per logical line. Separate text
-                  // nodes in a fixed-height row clipped long messages instead
-                  // of wrapping them; inline spans keep their colors while the
-                  // whole line reflows in a single buffer.
-                  <text fg={props.color ?? theme.text} wrapMode="word">
-                    <For each={inlineSpans(line, props.color ?? theme.text)}>
-                      {(span) => <span style={{ fg: span.color }}>{span.text}</span>}
-                    </For>
-                  </text>
-                )
-              }
+              {(line) => <MarkdownTextLine line={parseMarkdownLine(line)} color={props.color} />}
             </For>
           )
         }
@@ -2919,68 +2987,107 @@ export function App(props: AppProps) {
       )
     }
     if (block.kind === "tool") {
+      const detail = () => (block.detail || block.text).trim()
       return (
         <box flexDirection="column" gap={0} paddingLeft={4}>
-          <box flexDirection="row" gap={1}>
-            <text fg={blockColor(block)}>{`${statusMark(block.status)} ${block.title ?? "tool"}`}</text>
-            <For
-              each={one(
-                block.finishedAt && block.startedAt ? formatElapsed(block.finishedAt - block.startedAt) : undefined,
-              )}
-            >
-              {(value) => <text fg={theme.textFaint}>{value}</text>}
+          <box
+            flexDirection="column"
+            gap={0}
+            backgroundColor={theme.surface}
+            border
+            borderColor={theme.border}
+            paddingLeft={1}
+            paddingRight={1}
+          >
+            <box flexDirection="row" gap={1} alignItems="center">
+              <text fg={blockColor(block)}>{statusMark(block.status)}</text>
+              <text fg={theme.accent} attributes={TextAttributes.BOLD}>
+                {block.title ?? "tool"}
+              </text>
+              <For
+                each={one(
+                  block.finishedAt && block.startedAt ? formatElapsed(block.finishedAt - block.startedAt) : undefined,
+                )}
+              >
+                {(value) => <text fg={theme.textFaint}>{value}</text>}
+              </For>
+            </box>
+            <For each={one(detail())}>
+              {(value) =>
+                !value ? null : looksLikeCode(value) ? (
+                  <CodeCard language="text" code={truncate(value, 1200)} />
+                ) : (
+                  <text fg={theme.textMuted} wrapMode="word">
+                    {truncate(value, 240)}
+                  </text>
+                )
+              }
             </For>
           </box>
-          <For each={one((block.detail || block.text).trim())}>
-            {(value) =>
-              looksLikeCode(value) ? (
-                <CodeCard language="text" code={truncate(value, 1200)} />
-              ) : (
-                <text fg={theme.textFaint} wrapMode="word">
-                  {truncate(value, 160)}
-                </text>
-              )
-            }
-          </For>
         </box>
       )
     }
     if (block.kind === "reasoning") {
       const color = phaseColor(block.phase)
+      const lines = () => textLines(block.text).filter((line, index, all) => !(line === "" && index === all.length - 1))
       return (
         <box flexDirection="column" gap={0} paddingLeft={4}>
-          <box flexDirection="row" gap={1}>
-            <text fg={color}>{statusMark(block.status)}</text>
-            <text fg={color}>{phaseTitle(block)}</text>
-            <For each={one(block.step)}>{(step) => <text fg={theme.textFaint}>{`step ${step}`}</text>}</For>
-            <For
-              each={one(
-                block.finishedAt && block.startedAt ? formatElapsed(block.finishedAt - block.startedAt) : undefined,
-              )}
+          <box flexDirection="row">
+            <box width={1} flexShrink={0} backgroundColor={color} />
+            <box
+              flexDirection="column"
+              flexGrow={1}
+              gap={0}
+              backgroundColor={theme.surface}
+              paddingLeft={2}
+              paddingRight={2}
+              paddingTop={0}
+              paddingBottom={0}
             >
-              {(value) => <text fg={theme.textFaint}>{value}</text>}
-            </For>
-          </box>
-          <For each={textLines(block.text)}>
-            {(line) =>
-              line.length === 0 ? (
-                <box height={1} />
-              ) : (
-                <text fg={theme.textFaint} wrapMode="word">
-                  {line}
+              <box flexDirection="row" gap={1}>
+                <text fg={color}>{statusMark(block.status)}</text>
+                <text fg={color} attributes={TextAttributes.BOLD}>
+                  {phaseTitle(block)}
                 </text>
-              )
-            }
-          </For>
+                <For each={one(block.step)}>{(step) => <text fg={theme.textFaint}>{`step ${step}`}</text>}</For>
+                <For
+                  each={one(
+                    block.finishedAt && block.startedAt ? formatElapsed(block.finishedAt - block.startedAt) : undefined,
+                  )}
+                >
+                  {(value) => <text fg={theme.textFaint}>{value}</text>}
+                </For>
+              </box>
+              <For each={lines()}>
+                {(line) =>
+                  line.length === 0 ? (
+                    <box height={1} />
+                  ) : (
+                    <text fg={theme.textMuted} wrapMode="word">
+                      {line}
+                    </text>
+                  )
+                }
+              </For>
+            </box>
+          </box>
         </box>
       )
     }
     if (block.kind === "system") {
       const color = block.tone === "error" ? theme.error : theme.textMuted
+      const rail = block.tone === "error" ? theme.error : theme.borderStrong
       return (
         <box flexDirection="column" gap={0} paddingLeft={4}>
-          <text fg={color}>{block.title ?? "System"}</text>
-          <RichText text={block.text} color={color} />
+          <box flexDirection="row">
+            <box width={1} flexShrink={0} backgroundColor={rail} />
+            <box flexDirection="column" flexGrow={1} gap={0} paddingLeft={2} paddingRight={2}>
+              <text fg={color} attributes={TextAttributes.BOLD}>
+                {block.title ?? "System"}
+              </text>
+              <RichText text={block.text} color={color} />
+            </box>
+          </box>
         </box>
       )
     }
