@@ -417,4 +417,69 @@ describe("SessionRunner", () => {
     expect(new Set(detail?.toolCalls.map((call) => call.id)).size).toBe(2)
     expect(store.pending(session.id)).toEqual([])
   })
+
+  test("continue resumes an interrupted run with preserved context", async () => {
+    const project = await mkdtemp(join(tmpdir(), "lavocode-runner-project-"))
+    const home = await mkdtemp(join(tmpdir(), "lavocode-runner-home-"))
+    dirs.push(project, home)
+
+    let requests = 0
+    let secondUserText = ""
+    let secondSystem = ""
+    server = Bun.serve({
+      port: 0,
+      async fetch(request) {
+        const pathname = new URL(request.url).pathname
+        if (pathname === "/v1/models") {
+          return Response.json({ data: [{ id: "free-default", context_length: 128000 }] })
+        }
+        if (pathname !== "/v1/chat/completions") return new Response("not found", { status: 404 })
+        requests++
+        const body = (await request.json()) as { messages?: Array<{ role?: string; content?: unknown }> }
+        if (requests === 1) {
+          // Hang until client aborts.
+          await new Promise((resolve) => setTimeout(resolve, 2000))
+          return new Response("aborted", { status: 499 })
+        }
+        const lastUser = [...(body.messages ?? [])].reverse().find((m) => m.role === "user")
+        secondUserText =
+          typeof lastUser?.content === "string" ? lastUser.content : JSON.stringify(lastUser?.content ?? "")
+        const system = body.messages?.find((m) => m.role === "system")?.content
+        secondSystem = typeof system === "string" ? system : ""
+        return new Response(
+          sse({ choices: [{ delta: { content: "## Summary\n- Continued and finished." } }] }) +
+            sse({ choices: [{ delta: {}, finish_reason: "stop" }] }) +
+            "data: [DONE]\n\n",
+          { headers: { "content-type": "text/event-stream" } },
+        )
+      },
+    })
+
+    const config = {
+      ...defaultConfig(),
+      permissions: { default: "allow" as const },
+      defaultModel: "lavocode/free-default",
+      gatewayURL: server.url.toString().replace(/\/$/, ""),
+    }
+    const bus = new EventBus()
+    const store = new SessionStore(join(home, "test.db"), (event) => bus.publish(event))
+    stores.push(store)
+    const session = store.createSession(project, { modelId: "lavocode/free-default" })
+    const runner = new SessionRunner(config, store, bus, new PermissionBroker(config, store, bus))
+
+    const first = runner.run(session.id, { text: "Build a tiny CLI app" })
+    await new Promise((resolve) => setTimeout(resolve, 100))
+    runner.interrupt(session.id)
+    await first
+
+    const afterInterrupt = store.getSession(session.id)
+    expect(afterInterrupt?.status).toBe("interrupted")
+
+    const output = await runner.run(session.id, { text: "continue" })
+    expect(output).toContain("Summary")
+    expect(secondUserText).toContain("Continue the unfinished task")
+    expect(secondUserText).toContain("Build a tiny CLI app")
+    expect(secondSystem).toContain("structured final summary")
+    expect(store.getSession(session.id)?.status).toBe("idle")
+  })
 })

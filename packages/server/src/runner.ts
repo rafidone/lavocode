@@ -95,7 +95,8 @@ export class SessionRunner {
       }
       if (!alreadyAdmitted) this.store.deliver(inboxId)
 
-      const prompt = input.text
+      const rawPrompt = input.text
+      const prompt = this.resolvePrompt(sessionId, rawPrompt)
       const userMessageId = newId("msg")
       const now = Date.now()
       this.store.addMessage({ id: userMessageId, sessionId, role: "user", parentId: null, createdAt: now })
@@ -137,6 +138,7 @@ export class SessionRunner {
         modeSystem(mode),
         context ? `Project context:\n${context}` : "",
         mentions ? `Mentioned files:\n${mentions}` : "",
+        "When the task is complete, end with a clear structured final summary using short headings or bullet points: what was created/changed, what was verified, and any remaining risks or next steps. Do not leave the user guessing whether the work is finished.",
       ]
         .filter(Boolean)
         .join("\n\n")
@@ -276,7 +278,53 @@ export class SessionRunner {
           })
         }
 
-        if (!finish || finish.reason !== "tool_calls" || calls.size === 0) break
+        if (controller.signal.aborted) {
+          if (calls.size > 0) {
+            const toolMessageId = newId("msg")
+            this.store.addMessage({
+              id: toolMessageId,
+              sessionId,
+              role: "tool",
+              parentId: assistantMessageId,
+              createdAt: Date.now(),
+            })
+            for (const call of calls.values()) {
+              const output = "Interrupted before tool execution completed."
+              this.recordToolFailure(
+                sessionId,
+                assistantMessageId,
+                "task",
+                "Task",
+                { name: call.name, args: safeJson(call.args || "{}") },
+                output,
+                call.id,
+                call.providerId,
+              )
+              this.addToolResult(toolMessageId, call.id, call.providerId, output, false)
+            }
+          }
+          break
+        }
+
+        if (!finish || finish.reason !== "tool_calls" || calls.size === 0) {
+          if (step === this.config.maxSteps - 1 && !stepText.trim()) {
+            finalText =
+              "Reached the step limit before producing a final summary. Type `continue` to resume from the current session state."
+            this.store.updatePart(textPartId, finalText)
+            finalStatus = "interrupted"
+          } else if (step === this.config.maxSteps - 1 && finish?.reason === "tool_calls") {
+            finalStatus = "interrupted"
+            if (!finalText.trim()) {
+              finalText =
+                "Stopped before finishing all steps. Type `continue` to resume from the current session state."
+              this.store.updatePart(textPartId, finalText)
+            }
+          } else if (!stepText.trim() && calls.size === 0 && step === 0) {
+            finalText = "I didn't produce a response. Type `continue` to retry, or send more detail."
+            this.store.updatePart(textPartId, finalText)
+          }
+          break
+        }
 
         const toolMessageId = newId("msg")
         this.store.addMessage({
@@ -287,6 +335,21 @@ export class SessionRunner {
           createdAt: Date.now(),
         })
         for (const call of calls.values()) {
+          if (controller.signal.aborted) {
+            const output = "Interrupted before tool execution completed."
+            this.recordToolFailure(
+              sessionId,
+              assistantMessageId,
+              "task",
+              "Task",
+              { name: call.name, args: safeJson(call.args || "{}") },
+              output,
+              call.id,
+              call.providerId,
+            )
+            this.addToolResult(toolMessageId, call.id, call.providerId, output, false)
+            continue
+          }
           const tool = tools.find((item) => item.id === call.name)
           if (!tool) {
             const output = `Unknown tool: ${call.name}`
@@ -353,6 +416,16 @@ export class SessionRunner {
       parentSignal?.removeEventListener("abort", forwardAbort)
       this.controllers.delete(sessionId)
       const status: "idle" | "error" | "interrupted" = controller.signal.aborted ? "interrupted" : finalStatus
+      if (status === "interrupted") {
+        this.markInterruptedToolResults(sessionId)
+        if (activeTextPartId && !finalText.trim()) {
+          const msg = "Interrupted. Type `continue` to resume from where this left off."
+          try {
+            this.store.updatePart(activeTextPartId, msg)
+          } catch {}
+          finalText = msg
+        }
+      }
       const current = this.store.getSession(sessionId)
       if (current) this.store.updateSession({ ...current, status })
       this.events.publish({ type: "session.status", sessionId, status })
@@ -398,6 +471,80 @@ export class SessionRunner {
     })
   }
 
+  private isContinueRequest(text: string): boolean {
+    return text.trim().toLowerCase() === "continue"
+  }
+
+  private resolvePrompt(sessionId: string, text: string): string {
+    if (!this.isContinueRequest(text)) return text
+    const detail = this.store.detail(sessionId)
+    if (!detail) return text
+
+    const lastUser = [...detail.messages]
+      .reverse()
+      .find(
+        (message) =>
+          message.role === "user" && this.textForMessage(detail, message.id).trim().toLowerCase() !== "continue",
+      )
+    const task = lastUser ? this.textForMessage(detail, lastUser.id).trim() : ""
+
+    const lastAssistant = [...detail.messages].reverse().find((message) => message.role === "assistant")
+    const assistantText = lastAssistant ? this.textForMessage(detail, lastAssistant.id).trim() : ""
+
+    const pendingCalls = detail.toolCalls
+      .filter((call) => call.status === "running" || call.status === "pending")
+      .map((call) => `- ${call.label} (${call.tool}) was interrupted`)
+    const unansweredCalls = detail.parts
+      .filter((part) => part.type === "tool_call")
+      .filter(
+        (part) => !detail.parts.some((other) => other.type === "tool_result" && other.toolCallId === part.toolCallId),
+      )
+      .map((part) => `- ${String(part.metadata.name ?? "tool")} call had no result`)
+
+    const lines = [
+      "Continue the unfinished task from where you left off.",
+      "Do not restart from scratch or repeat completed work unless verification requires it.",
+      "Use the existing session context and any files/changes already made.",
+      "Finish the remaining work, then provide a clear structured final summary with: what was created/changed, what was verified, and any remaining risks or next steps.",
+    ]
+    if (task) lines.push("", "Original task:", task.slice(0, 4000))
+    if (assistantText) lines.push("", "Last assistant progress before interruption:", assistantText.slice(0, 3000))
+    const issues = [...new Set([...pendingCalls, ...unansweredCalls])]
+    if (issues.length > 0) lines.push("", "Interrupted/incomplete steps:", ...issues.slice(0, 20))
+    return lines.join("\n")
+  }
+
+  private textForMessage(detail: NonNullable<ReturnType<SessionStore["detail"]>>, messageId: string): string {
+    return detail.parts
+      .filter((part) => part.messageId === messageId && (part.type === "text" || part.type === "reasoning"))
+      .map((part) => part.text)
+      .join("\n")
+  }
+
+  private markInterruptedToolResults(sessionId: string): void {
+    const detail = this.store.detail(sessionId)
+    if (!detail) return
+    const answered = new Set(
+      detail.parts.filter((part) => part.type === "tool_result" && part.toolCallId).map((part) => part.toolCallId),
+    )
+    for (const part of detail.parts.filter((part) => part.type === "tool_call")) {
+      if (!part.toolCallId || answered.has(part.toolCallId)) continue
+      const messageId = newId("msg")
+      this.store.addMessage({ id: messageId, sessionId, role: "tool", parentId: part.messageId, createdAt: Date.now() })
+      this.addToolResult(
+        messageId,
+        part.toolCallId,
+        String(part.metadata.providerToolCallId ?? part.toolCallId),
+        "Interrupted before tool result was produced. Continue from the current state.",
+        false,
+      )
+      answered.add(part.toolCallId)
+    }
+    for (const call of detail.toolCalls.filter((call) => call.status === "running" || call.status === "pending")) {
+      this.store.finishToolCall(call.id, "error", "Interrupted")
+    }
+  }
+
   private async subagent(
     prompt: string,
     agentId: string,
@@ -422,6 +569,11 @@ export class SessionRunner {
   private modelMessages(sessionId: string): StreamInput["messages"] {
     const detail = this.store.detail(sessionId)
     if (!detail) return []
+    const answered = new Set(
+      detail.parts
+        .filter((part) => part.type === "tool_result" && part.toolCallId)
+        .map((part) => String(part.metadata.providerToolCallId ?? part.toolCallId ?? "")),
+    )
     const messages: StreamInput["messages"] = []
     for (const message of detail.messages) {
       const parts = detail.parts.filter((part) => part.messageId === message.id)
@@ -442,19 +594,32 @@ export class SessionRunner {
         continue
       }
       const content: StreamInput["messages"][number]["content"] = []
+      const pendingToolCalls: Array<{ id: string; name: string }> = []
       for (const part of parts) {
         if (part.type === "text" && part.text) {
           content.push({ type: "text", text: part.text })
         } else if (part.type === "tool_call") {
-          content.push({
-            type: "tool_call",
-            id: String(part.metadata.providerToolCallId ?? part.toolCallId ?? ""),
-            name: String(part.metadata.name ?? "tool"),
-            args: safeJson(part.text),
-          })
+          const id = String(part.metadata.providerToolCallId ?? part.toolCallId ?? "")
+          const name = String(part.metadata.name ?? "tool")
+          content.push({ type: "tool_call", id, name, args: safeJson(part.text) })
+          if (id && !answered.has(id)) pendingToolCalls.push({ id, name })
         }
       }
       if (content.length > 0) messages.push({ role: message.role === "assistant" ? "assistant" : "user", content })
+      for (const call of pendingToolCalls) {
+        messages.push({
+          role: "tool",
+          content: [
+            {
+              type: "tool_result",
+              id: call.id,
+              content: `Tool "${call.name}" was interrupted before a result was recorded. Continue from the current session state.`,
+              ok: false,
+            },
+          ],
+        })
+        answered.add(call.id)
+      }
     }
     return compactMessages(messages)
   }
