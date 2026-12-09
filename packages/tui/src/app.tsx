@@ -339,11 +339,6 @@ function inlineSpans(line: string, color: string): StyledSpan[] {
   return spans.length > 0 ? spans : [{ text: "", color }]
 }
 
-function looksLikeCode(text: string): boolean {
-  const value = text.trim()
-  return textLines(value).length > 1 || /[{};]|=>|\b(?:const|let|function|import|export)\b/.test(value)
-}
-
 function parseRichText(text: string): RichSegment[] {
   const segments: RichSegment[] = []
   let cursor = 0
@@ -2987,41 +2982,45 @@ export function App(props: AppProps) {
       )
     }
     if (block.kind === "tool") {
-      const detail = () => (block.detail || block.text).trim()
+      const detail = () => (block.detail || "").trim()
+      const summary = () => {
+        const d = detail()
+        if (d) {
+          const first =
+            d
+              .split(/\n/)
+              .map((line) => line.trim())
+              .find(Boolean) ?? ""
+          return first ? truncate(first, 120) : undefined
+        }
+        const raw = (block.text || "").trim()
+        if (!raw) return undefined
+        try {
+          const obj = JSON.parse(raw) as Record<string, unknown>
+          const pick = obj.path ?? obj.filePath ?? obj.command ?? obj.pattern ?? obj.query ?? obj.url
+          if (typeof pick === "string" && pick.trim()) return truncate(pick.trim(), 120)
+        } catch {}
+        const first =
+          raw
+            .split(/\n/)
+            .map((line) => line.trim())
+            .find(Boolean) ?? ""
+        return first ? truncate(first, 120) : undefined
+      }
       return (
         <box flexDirection="column" gap={0} paddingLeft={4}>
-          <box
-            flexDirection="column"
-            gap={0}
-            backgroundColor={theme.surface}
-            border
-            borderColor={theme.border}
-            paddingLeft={1}
-            paddingRight={1}
-          >
-            <box flexDirection="row" gap={1} alignItems="center">
-              <text fg={blockColor(block)}>{statusMark(block.status)}</text>
-              <text fg={theme.accent} attributes={TextAttributes.BOLD}>
-                {block.title ?? "tool"}
-              </text>
-              <For
-                each={one(
-                  block.finishedAt && block.startedAt ? formatElapsed(block.finishedAt - block.startedAt) : undefined,
-                )}
-              >
-                {(value) => <text fg={theme.textFaint}>{value}</text>}
-              </For>
-            </box>
-            <For each={one(detail())}>
-              {(value) =>
-                !value ? null : looksLikeCode(value) ? (
-                  <CodeCard language="text" code={truncate(value, 1200)} />
-                ) : (
-                  <text fg={theme.textMuted} wrapMode="word">
-                    {truncate(value, 240)}
-                  </text>
-                )
-              }
+          <box flexDirection="row" gap={1} alignItems="center">
+            <text fg={blockColor(block)}>{statusMark(block.status)}</text>
+            <text fg={theme.text} attributes={TextAttributes.BOLD}>
+              {block.title ?? "tool"}
+            </text>
+            <For each={one(summary())}>{(value) => <text fg={theme.textMuted}>{value}</text>}</For>
+            <For
+              each={one(
+                block.finishedAt && block.startedAt ? formatElapsed(block.finishedAt - block.startedAt) : undefined,
+              )}
+            >
+              {(value) => <text fg={theme.textFaint}>{value}</text>}
             </For>
           </box>
         </box>
@@ -3029,47 +3028,27 @@ export function App(props: AppProps) {
     }
     if (block.kind === "reasoning") {
       const color = phaseColor(block.phase)
-      const lines = () => textLines(block.text).filter((line, index, all) => !(line === "" && index === all.length - 1))
+      const preview = () => {
+        const lines = textLines(block.text)
+          .map((line) => line.trim())
+          .filter(Boolean)
+        const value = lines[lines.length - 1] ?? ""
+        return value ? truncate(value, 140) : undefined
+      }
       return (
         <box flexDirection="column" gap={0} paddingLeft={4}>
-          <box flexDirection="row">
-            <box width={1} flexShrink={0} backgroundColor={color} />
-            <box
-              flexDirection="column"
-              flexGrow={1}
-              gap={0}
-              backgroundColor={theme.surface}
-              paddingLeft={2}
-              paddingRight={2}
-              paddingTop={0}
-              paddingBottom={0}
+          <box flexDirection="row" gap={1}>
+            <text fg={color}>{statusMark(block.status)}</text>
+            <text fg={color}>{phaseTitle(block)}</text>
+            <For each={one(block.step)}>{(step) => <text fg={theme.textFaint}>{`step ${step}`}</text>}</For>
+            <For each={one(preview())}>{(value) => <text fg={theme.textFaint}>{value}</text>}</For>
+            <For
+              each={one(
+                block.finishedAt && block.startedAt ? formatElapsed(block.finishedAt - block.startedAt) : undefined,
+              )}
             >
-              <box flexDirection="row" gap={1}>
-                <text fg={color}>{statusMark(block.status)}</text>
-                <text fg={color} attributes={TextAttributes.BOLD}>
-                  {phaseTitle(block)}
-                </text>
-                <For each={one(block.step)}>{(step) => <text fg={theme.textFaint}>{`step ${step}`}</text>}</For>
-                <For
-                  each={one(
-                    block.finishedAt && block.startedAt ? formatElapsed(block.finishedAt - block.startedAt) : undefined,
-                  )}
-                >
-                  {(value) => <text fg={theme.textFaint}>{value}</text>}
-                </For>
-              </box>
-              <For each={lines()}>
-                {(line) =>
-                  line.length === 0 ? (
-                    <box height={1} />
-                  ) : (
-                    <text fg={theme.textMuted} wrapMode="word">
-                      {line}
-                    </text>
-                  )
-                }
-              </For>
-            </box>
+              {(value) => <text fg={theme.textFaint}>{value}</text>}
+            </For>
           </box>
         </box>
       )

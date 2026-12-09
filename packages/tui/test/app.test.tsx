@@ -569,6 +569,43 @@ describe("App render smoke", () => {
     }
   }, 30_000)
 
+  test("renders compact tool rows with inline summary", async () => {
+    const frame = await renderState(
+      {
+        status: "Ready",
+        blocks: [
+          {
+            id: "t1",
+            kind: "tool",
+            title: "Write",
+            text: '{"path":"src/cli.js","content":"hi"}',
+            status: "done",
+            startedAt: 1,
+            finishedAt: 20,
+          },
+          {
+            id: "t2",
+            kind: "tool",
+            title: "Bash",
+            text: '{"command":"node src/cli.js Rafid"}',
+            detail: "Hello, Rafid!\n",
+            status: "done",
+            startedAt: 1,
+            finishedAt: 30,
+          },
+        ],
+      },
+      120,
+      30,
+    )
+    expect(frame).toContain("Write")
+    expect(frame).toContain("src/cli.js")
+    expect(frame).toContain("Bash")
+    expect(frame).toContain("Hello, Rafid!")
+    // compact row style: no giant "snippet" code-card chrome for normal tool rows
+    expect(frame).not.toContain("snippet")
+  })
+
   test("renders a single top-right new-session control", async () => {
     let createCalls = 0
     const createClient: TuiClient = {
