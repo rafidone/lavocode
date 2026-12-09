@@ -601,7 +601,7 @@ describe("App render smoke", () => {
     expect(frame).toContain("Write")
     expect(frame).toContain("src/cli.js")
     expect(frame).toContain("Bash")
-    expect(frame).toContain("Hello, Rafid!")
+    expect(frame).toContain("$ node src/cli.js Rafid")
     // compact row style: no giant "snippet" code-card chrome for normal tool rows
     expect(frame).not.toContain("snippet")
   })

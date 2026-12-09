@@ -2404,7 +2404,6 @@ export function App(props: AppProps) {
         startedAt ||= event.at
         setModelId(event.modelId)
         setStatus("Thinking")
-        beginPhase("thinking")
         return
       case "model.stream.delta":
         if (!currentAssistantId) {
@@ -2440,9 +2439,7 @@ export function App(props: AppProps) {
         return
       case "tool.call.started": {
         flushDeltas()
-        const phase = phaseForTool(event.call.label)
-        beginPhase(phase)
-        appendPhase(phase, `${event.call.label}\n`)
+        finishPhase()
         appendBlock({
           id: newId("blk"),
           kind: "tool",
@@ -2451,7 +2448,7 @@ export function App(props: AppProps) {
           status: "running",
           detail: "",
           callId: event.call.id,
-          phase,
+          phase: phaseForTool(event.call.label),
         })
         return
       }
@@ -2487,9 +2484,7 @@ export function App(props: AppProps) {
         return
       case "status.updated": {
         setStatus(event.text)
-        const value = event.text.toLowerCase()
-        if (value.includes("thinking")) beginPhase("thinking")
-        else if (value.startsWith("running ")) beginPhase(phaseForTool(event.text.slice(8)))
+        // Keep live status in the footer; avoid synthetic "Thinking step" rows without real reasoning.
         return
       }
       case "error.raised":
@@ -2984,8 +2979,22 @@ export function App(props: AppProps) {
     if (block.kind === "tool") {
       const detail = () => (block.detail || "").trim()
       const summary = () => {
-        const d = detail()
-        if (d) {
+        const raw = (block.text || "").trim()
+        const fromArgs = () => {
+          if (!raw) return undefined
+          try {
+            const obj = JSON.parse(raw) as Record<string, unknown>
+            const pick = obj.command ?? obj.path ?? obj.filePath ?? obj.pattern ?? obj.query ?? obj.url ?? obj.name
+            if (typeof pick === "string" && pick.trim()) {
+              const value = pick.trim()
+              return block.title === "Bash" ? `$ ${truncate(value, 110)}` : truncate(value, 120)
+            }
+          } catch {}
+          return undefined
+        }
+        const fromDetail = () => {
+          const d = detail()
+          if (!d) return undefined
           const first =
             d
               .split(/\n/)
@@ -2993,19 +3002,8 @@ export function App(props: AppProps) {
               .find(Boolean) ?? ""
           return first ? truncate(first, 120) : undefined
         }
-        const raw = (block.text || "").trim()
-        if (!raw) return undefined
-        try {
-          const obj = JSON.parse(raw) as Record<string, unknown>
-          const pick = obj.path ?? obj.filePath ?? obj.command ?? obj.pattern ?? obj.query ?? obj.url
-          if (typeof pick === "string" && pick.trim()) return truncate(pick.trim(), 120)
-        } catch {}
-        const first =
-          raw
-            .split(/\n/)
-            .map((line) => line.trim())
-            .find(Boolean) ?? ""
-        return first ? truncate(first, 120) : undefined
+        if (block.title === "Bash") return fromArgs() ?? fromDetail()
+        return fromDetail() ?? fromArgs()
       }
       return (
         <box flexDirection="column" gap={0} paddingLeft={4}>
