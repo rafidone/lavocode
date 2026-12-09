@@ -260,7 +260,6 @@ describe("App render smoke", () => {
         initial: {
           busy: true,
           status: "Working",
-          elapsed: 1000,
           blocks: [
             {
               id: "assistant-1",
@@ -272,7 +271,7 @@ describe("App render smoke", () => {
             },
           ],
         },
-        expected: ["Smoke test", "+ New session", "Working", "thinking", "esc", "( interrupt)"],
+        expected: ["Smoke test", "+ New session", "Working", "thinking", "esc", "interrupt"],
       },
       {
         name: "tool-call",
@@ -319,10 +318,11 @@ describe("App render smoke", () => {
     }
   }, 30_000)
 
-  test("shows a live elapsed timer in the busy footer", async () => {
-    const frame = await renderState({ status: "Thinking", busy: true, elapsed: 65_000 }, 100, 30)
-    expect(frame).toContain("Thinking · 01:05")
+  test("shows busy status without a ticking elapsed timer", async () => {
+    const frame = await renderState({ status: "Thinking", busy: true }, 100, 30)
+    expect(frame).toContain("Thinking")
     expect(frame).toContain("esc")
+    expect(frame).not.toMatch(/\b\d{2}:\d{2}\b/)
   })
 
   test("keeps the welcome screen centered and free of session-strip clutter", async () => {

@@ -11,14 +11,7 @@ import {
   type SelectRenderable,
   type TextareaRenderable,
 } from "@opentui/core"
-import {
-  onAnimationTick,
-  render,
-  useKeyboard,
-  useRenderer,
-  useSelectionHandler,
-  useTerminalDimensions,
-} from "@opentui/solid"
+import { render, useKeyboard, useRenderer, useSelectionHandler, useTerminalDimensions } from "@opentui/solid"
 import {
   newId,
   ProviderId,
@@ -35,7 +28,7 @@ import {
   type ToolCall,
 } from "@lavocode/schema"
 import { LavocodeClient } from "@lavocode/client"
-import { formatElapsed, getTheme, themeNames, defaultThemeName, workingDots, type Theme } from "@lavocode/theme"
+import { getTheme, themeNames, defaultThemeName, type Theme } from "@lavocode/theme"
 import {
   createTuiClipboard,
   normalizeClipboardText,
@@ -143,7 +136,6 @@ export type AppInitialState = {
   mode?: Mode
   agentId?: string
   modelId?: string
-  elapsed?: number
   busy?: boolean
   overlay?: Overlay
   options?: Option[]
@@ -790,8 +782,6 @@ export function App(props: AppProps) {
   const [mode, setMode] = createSignal<Mode>(props.initial?.mode ?? props.session.mode)
   const [agentId, setAgentId] = createSignal(props.initial?.agentId ?? props.session.agentId)
   const [modelId, setModelId] = createSignal(props.initial?.modelId ?? props.session.modelId)
-  const [tick, setTick] = createSignal(0)
-  const [elapsed, setElapsed] = createSignal(props.initial?.elapsed ?? 0)
   const [busy, setBusy] = createSignal(props.initial?.busy ?? false)
   const [overlay, setOverlay] = createSignal<Overlay | undefined>(props.initial?.overlay)
   const [options, setOptions] = createSignal<Option[]>(props.initial?.options ?? [])
@@ -824,7 +814,6 @@ export function App(props: AppProps) {
   let overlayInputRef: InputRenderable | undefined
   let permissionRef: SelectRenderable | undefined
   let scrollRef: ScrollBoxRenderable | undefined
-  let startedAt = 0
   let currentAssistantId: string | undefined
   let currentReasoningId: string | undefined
   let currentPhaseId: string | undefined
@@ -1061,7 +1050,6 @@ export function App(props: AppProps) {
         phase === "thinking" ? "Thinking" : phase === "explore" ? "Explore" : phase === "action" ? "Action" : "Thought",
       text,
       status: "running",
-      startedAt: Date.now(),
     })
     currentPhaseId = id
     return id
@@ -1117,7 +1105,6 @@ export function App(props: AppProps) {
     currentReasoningId = undefined
     currentPhaseId = undefined
     stepCount = 0
-    startedAt = 0
   }
 
   const refreshSessions = async () => {
@@ -1441,8 +1428,6 @@ export function App(props: AppProps) {
       currentReasoningId = undefined
     }
     finishPhase()
-    if (startedAt > 0) setElapsed(Date.now() - startedAt)
-    startedAt = 0
     setBusy(false)
     setStatus(finalStatus === "error" ? "Error" : finalStatus === "interrupted" ? "Interrupted" : "Ready")
     focusPrompt()
@@ -1468,7 +1453,6 @@ export function App(props: AppProps) {
     setBlocks(nextBlocks)
     setStatus("Ready")
     setBusy(false)
-    setElapsed(0)
     setPromptText("")
     clearPromptPastedParts()
     promptRef?.setText("")
@@ -1725,7 +1709,6 @@ export function App(props: AppProps) {
     setBlocks([])
     setStatus("Ready")
     setBusy(false)
-    setElapsed(0)
     setPromptText("")
     setHistoryIndex(-1)
     resetRunState()
@@ -1912,7 +1895,6 @@ export function App(props: AppProps) {
       setBlocks([])
       resetRunState()
       setBusy(false)
-      setElapsed(0)
       setStatus("Conversation cleared")
       return
     }
@@ -1922,7 +1904,6 @@ export function App(props: AppProps) {
       setBlocks([])
       resetRunState()
       setBusy(false)
-      setElapsed(0)
       setStatus("Conversation cleared")
       systemBlock("Conversation cleared")
     } catch (error) {
@@ -2180,10 +2161,7 @@ export function App(props: AppProps) {
       status: "streaming",
       modelId: modelId(),
       agentId: agentId(),
-      startedAt: Date.now(),
     })
-    startedAt = Date.now()
-    setElapsed(0)
     setBusy(true)
     setStatus("Working")
     try {
@@ -2385,12 +2363,10 @@ export function App(props: AppProps) {
         setBlocks([])
         resetRunState()
         setBusy(false)
-        setElapsed(0)
         setStatus("Conversation cleared")
         return
       case "session.status":
         if (event.status === "running") {
-          startedAt ||= Date.now()
           setBusy(true)
           setStatus("Working")
         } else {
@@ -2401,7 +2377,6 @@ export function App(props: AppProps) {
         setModelId(event.modelId)
         return
       case "model.stream.started":
-        startedAt ||= event.at
         setModelId(event.modelId)
         setStatus("Thinking")
         return
@@ -2416,7 +2391,6 @@ export function App(props: AppProps) {
             status: "streaming",
             modelId: modelId(),
             agentId: agentId(),
-            startedAt: Date.now(),
           })
         }
         queueDelta("assistant", event.text)
@@ -2723,12 +2697,6 @@ export function App(props: AppProps) {
     void writeToClipboard(text)
   })
 
-  onAnimationTick(12, () => {
-    if (!busy()) return
-    setTick((value) => value + 1)
-    if (startedAt > 0) setElapsed(Date.now() - startedAt)
-  })
-
   const overlayHeight = () => {
     const current = overlay()
     if (!current) return 0
@@ -2770,7 +2738,7 @@ export function App(props: AppProps) {
     return "Search"
   }
 
-  const footerText = () => (busy() && elapsed() > 0 ? `${status()} · ${formatElapsed(elapsed())}` : status())
+  const footerText = () => status()
 
   const SessionStrip = () => (
     <box height={1} flexDirection="row" gap={1} alignItems="center" paddingLeft={2} paddingRight={1}>
@@ -2949,7 +2917,6 @@ export function App(props: AppProps) {
     const block = item.block
     const meta = () => {
       const parts = [labelMode(mode()), modelName(block.modelId ?? modelId())]
-      if (block.finishedAt && block.startedAt) parts.push(formatElapsed(block.finishedAt - block.startedAt))
       const rate = throughput(block)
       if (rate) parts.push(rate)
       return parts.join(" · ")
@@ -3013,13 +2980,6 @@ export function App(props: AppProps) {
               {block.title ?? "tool"}
             </text>
             <For each={one(summary())}>{(value) => <text fg={theme.textMuted}>{value}</text>}</For>
-            <For
-              each={one(
-                block.finishedAt && block.startedAt ? formatElapsed(block.finishedAt - block.startedAt) : undefined,
-              )}
-            >
-              {(value) => <text fg={theme.textFaint}>{value}</text>}
-            </For>
           </box>
         </box>
       )
@@ -3040,13 +3000,6 @@ export function App(props: AppProps) {
             <text fg={color}>{phaseTitle(block)}</text>
             <For each={one(block.step)}>{(step) => <text fg={theme.textFaint}>{`step ${step}`}</text>}</For>
             <For each={one(preview())}>{(value) => <text fg={theme.textFaint}>{value}</text>}</For>
-            <For
-              each={one(
-                block.finishedAt && block.startedAt ? formatElapsed(block.finishedAt - block.startedAt) : undefined,
-              )}
-            >
-              {(value) => <text fg={theme.textFaint}>{value}</text>}
-            </For>
           </box>
         </box>
       )
@@ -3068,8 +3021,7 @@ export function App(props: AppProps) {
         </box>
       )
     }
-    const assistantPulse = () =>
-      block.status === "running" || block.status === "streaming" ? Math.floor(tick() / 6) % 2 === 0 : true
+    const assistantPulse = () => true
     return (
       <box flexDirection="column" gap={0} paddingLeft={4}>
         <box height={1} flexDirection="row" gap={1} alignItems="center">
@@ -3201,16 +3153,14 @@ export function App(props: AppProps) {
             </box>
 
             <box height={1} flexDirection="row" alignItems="center" gap={1} paddingLeft={2}>
-              <For each={one(busy() ? true : undefined)}>
-                {() => <text fg={theme.workingDot}>{workingDots(tick())}</text>}
-              </For>
+              <For each={one(busy() ? true : undefined)}>{() => <text fg={theme.workingDot}>●</text>}</For>
               <text fg={status() === "Ready" ? theme.textMuted : theme.accent}>{footerText()}</text>
               <For each={one(busy() ? true : undefined)}>
                 {() => (
                   <box flexDirection="row" gap={0}>
                     <text fg={theme.textFaint}> · </text>
                     <text fg={theme.textMuted}>esc</text>
-                    <text fg={theme.textFaint}> ( interrupt)</text>
+                    <text fg={theme.textFaint}> interrupt</text>
                   </box>
                 )}
               </For>

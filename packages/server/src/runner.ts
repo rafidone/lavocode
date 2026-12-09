@@ -199,72 +199,86 @@ export class SessionRunner {
           lastPersistAt = now
         }
         let finish: (StreamChunk & { type: "finish" }) | undefined
-        for await (const chunk of streamModel(streamInput, this.config, controller.signal)) {
-          if (controller.signal.aborted) break
-          if (chunk.type === "text.delta") {
-            stepText += chunk.text
-            flushParts()
-            this.events.publish({ type: "model.stream.delta", sessionId, text: chunk.text })
-          }
-          if (chunk.type === "reasoning.delta") {
-            if (!reasoningPartId) {
-              reasoningPartId = newId("part")
-              this.store.addPart({
-                id: reasoningPartId,
-                messageId: assistantMessageId,
-                type: "reasoning",
-                text: "",
-                toolCallId: null,
-                metadata: { phase: "thought", step: step + 1 },
-                createdAt: Date.now(),
+        const idleMs = 90_000
+        let idleTimer: ReturnType<typeof setTimeout> | undefined
+        const bumpIdle = () => {
+          if (idleTimer) clearTimeout(idleTimer)
+          idleTimer = setTimeout(() => {
+            if (!controller.signal.aborted) controller.abort(new Error("Model stream stalled"))
+          }, idleMs)
+        }
+        bumpIdle()
+        try {
+          for await (const chunk of streamModel(streamInput, this.config, controller.signal)) {
+            bumpIdle()
+            if (controller.signal.aborted) break
+            if (chunk.type === "text.delta") {
+              stepText += chunk.text
+              flushParts()
+              this.events.publish({ type: "model.stream.delta", sessionId, text: chunk.text })
+            }
+            if (chunk.type === "reasoning.delta") {
+              if (!reasoningPartId) {
+                reasoningPartId = newId("part")
+                this.store.addPart({
+                  id: reasoningPartId,
+                  messageId: assistantMessageId,
+                  type: "reasoning",
+                  text: "",
+                  toolCallId: null,
+                  metadata: { phase: "thought", step: step + 1 },
+                  createdAt: Date.now(),
+                })
+              }
+              reasoningText += chunk.text
+              flushParts()
+              this.events.publish({ type: "reasoning.delta", sessionId, text: chunk.text })
+            }
+            if (chunk.type === "tool_call.start") {
+              const providerId = chunk.id
+              const exists = providerId
+                ? (this.store.db.query("SELECT 1 FROM tool_calls WHERE id = ?").get(providerId) as unknown)
+                : true
+              const id = !providerId || exists || usedCallIds.has(providerId) ? newId("call") : providerId
+              usedCallIds.add(id)
+              usedCallIds.add(providerId)
+              calls.set(providerId, {
+                id,
+                providerId,
+                name: chunk.name,
+                args: "",
+                ended: false,
               })
             }
-            reasoningText += chunk.text
-            flushParts()
-            this.events.publish({ type: "reasoning.delta", sessionId, text: chunk.text })
+            if (chunk.type === "tool_call.delta") {
+              const call = calls.get(chunk.id)
+              if (call) call.args += chunk.argsDelta
+            }
+            if (chunk.type === "tool_call.end") {
+              const call = calls.get(chunk.id)
+              if (call) call.ended = true
+            }
+            if (chunk.type === "usage") {
+              this.store.updatePartMetadata(textPartId, {
+                inputTokens: chunk.inputTokens,
+                outputTokens: chunk.outputTokens,
+              })
+              this.events.publish({
+                type: "usage.updated",
+                sessionId,
+                inputTokens: chunk.inputTokens,
+                outputTokens: chunk.outputTokens,
+              })
+            }
+            if (chunk.type === "error") throw new Error(chunk.message)
+            if (chunk.type === "finish") finish = chunk
           }
-          if (chunk.type === "tool_call.start") {
-            const providerId = chunk.id
-            const exists = providerId
-              ? (this.store.db.query("SELECT 1 FROM tool_calls WHERE id = ?").get(providerId) as unknown)
-              : true
-            const id = !providerId || exists || usedCallIds.has(providerId) ? newId("call") : providerId
-            usedCallIds.add(id)
-            usedCallIds.add(providerId)
-            calls.set(providerId, {
-              id,
-              providerId,
-              name: chunk.name,
-              args: "",
-              ended: false,
-            })
-          }
-          if (chunk.type === "tool_call.delta") {
-            const call = calls.get(chunk.id)
-            if (call) call.args += chunk.argsDelta
-          }
-          if (chunk.type === "tool_call.end") {
-            const call = calls.get(chunk.id)
-            if (call) call.ended = true
-          }
-          if (chunk.type === "usage") {
-            this.store.updatePartMetadata(textPartId, {
-              inputTokens: chunk.inputTokens,
-              outputTokens: chunk.outputTokens,
-            })
-            this.events.publish({
-              type: "usage.updated",
-              sessionId,
-              inputTokens: chunk.inputTokens,
-              outputTokens: chunk.outputTokens,
-            })
-          }
-          if (chunk.type === "error") throw new Error(chunk.message)
-          if (chunk.type === "finish") finish = chunk
+          flushParts(true)
+          finalText = stepText || finalText
+          this.events.publish({ type: "model.stream.finished", sessionId, reason: finish?.reason ?? "stop" })
+        } finally {
+          if (idleTimer) clearTimeout(idleTimer)
         }
-        flushParts(true)
-        finalText = stepText || finalText
-        this.events.publish({ type: "model.stream.finished", sessionId, reason: finish?.reason ?? "stop" })
 
         for (const call of calls.values()) {
           this.store.addPart({
@@ -402,15 +416,26 @@ export class SessionRunner {
         }
       }
     } catch (error) {
-      if (!controller.signal.aborted) {
-        const message = error instanceof Error ? error.message : String(error)
-        finalStatus = "error"
+      const stalled =
+        controller.signal.aborted &&
+        String((controller.signal.reason as Error | undefined)?.message ?? "").includes("stalled")
+      if (!controller.signal.aborted || stalled) {
+        const message = stalled
+          ? "Model response stalled (no progress for 90s). Type `continue` to resume."
+          : error instanceof Error
+            ? error.message
+            : String(error)
+        finalStatus = stalled ? "interrupted" : "error"
         if (activeTextPartId) {
           try {
-            this.store.updatePart(activeTextPartId, `Error: ${message}`)
+            this.store.updatePart(activeTextPartId, stalled ? message : `Error: ${message}`)
           } catch {}
         }
-        this.events.publish({ type: "error.raised", sessionId, message })
+        this.events.publish({
+          type: stalled ? "status.updated" : "error.raised",
+          sessionId,
+          ...(stalled ? { text: "Stalled" } : { message }),
+        } as any)
       }
     } finally {
       parentSignal?.removeEventListener("abort", forwardAbort)
