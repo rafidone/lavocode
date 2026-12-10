@@ -320,14 +320,13 @@ describe("App render smoke", () => {
 
   test("marks assistant block as error when a run fails after stream finished", async () => {
     async function* errorEvents(): AsyncGenerator<Event> {
+      await new Promise((r) => setTimeout(r, 50))
       yield {
         type: "error.raised",
         sessionId: session.id,
         message: 'opencode model "deepseek-v4.1-flash-free" hit a usage/rate limit (HTTP 429). Try /models to switch.',
       } as Event
       yield { type: "session.status", sessionId: session.id, status: "error" } as Event
-      // keep stream open so the app doesn't reconnect-loop during the assertion window
-      await new Promise(() => {})
     }
     const errorClient: TuiClient = { ...client, events: () => errorEvents(), models: async () => readyModels }
     const setup = await renderSetup(
@@ -351,11 +350,11 @@ describe("App render smoke", () => {
     )
     try {
       let frame = ""
-      for (let i = 0; i < 20; i++) {
+      for (let i = 0; i < 40; i++) {
         await setup.renderOnce()
         await new Promise((r) => setTimeout(r, 25))
         frame = setup.captureCharFrame()
-        if (frame.includes("usage/rate limit") && frame.includes("✗")) break
+        if (frame.includes("usage/rate limit")) break
       }
       expect(frame).toContain("usage/rate limit")
       expect(frame).toContain("✗")
