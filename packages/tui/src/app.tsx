@@ -1416,15 +1416,20 @@ export function App(props: AppProps) {
 
   const finishRun = (finalStatus: "idle" | "error" | "interrupted" = "idle") => {
     flushDeltas()
-    if (currentAssistantId) {
-      updateBlock(currentAssistantId, {
+    const assistantId =
+      currentAssistantId ??
+      (finalStatus === "error"
+        ? [...blocks()].reverse().find((block) => block.kind === "assistant" && block.status !== "error")?.id
+        : undefined)
+    if (assistantId) {
+      updateBlock(assistantId, {
         status: finalStatus === "error" ? "error" : "done",
         finishedAt: Date.now(),
       })
       currentAssistantId = undefined
     }
     if (currentReasoningId) {
-      updateBlock(currentReasoningId, { status: "done", finishedAt: Date.now() })
+      updateBlock(currentReasoningId, { status: finalStatus === "error" ? "error" : "done", finishedAt: Date.now() })
       currentReasoningId = undefined
     }
     finishPhase()

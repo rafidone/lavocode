@@ -318,6 +318,51 @@ describe("App render smoke", () => {
     }
   }, 30_000)
 
+  test("marks assistant block as error when a run fails after stream finished", async () => {
+    async function* errorEvents(): AsyncGenerator<Event> {
+      yield { type: "session.status", sessionId: session.id, status: "running" } as Event
+      yield {
+        type: "model.stream.started",
+        sessionId: session.id,
+        modelId: "opencode:deepseek-v4.1-flash-free",
+      } as Event
+      yield { type: "model.stream.delta", sessionId: session.id, text: "working..." } as Event
+      yield { type: "model.stream.finished", sessionId: session.id, reason: "stop" } as Event
+      yield {
+        type: "model.stream.started",
+        sessionId: session.id,
+        modelId: "opencode:deepseek-v4.1-flash-free",
+      } as Event
+      yield {
+        type: "error.raised",
+        sessionId: session.id,
+        message: 'opencode model "deepseek-v4.1-flash-free" hit a usage/rate limit (HTTP 429). Try /models to switch.',
+      } as Event
+      yield { type: "session.status", sessionId: session.id, status: "error" } as Event
+    }
+    const errorClient: TuiClient = {
+      ...client,
+      events: () => errorEvents(),
+      models: async () => readyModels,
+    }
+    const setup = await testRender(
+      () => <App client={errorClient} session={session} projectPath="/workspace" initial={{ status: "Ready" }} />,
+      { width: 120, height: 40 },
+    )
+    try {
+      await setup.renderOnce()
+      await new Promise((r) => setTimeout(r, 80))
+      await setup.renderOnce()
+      const frame = setup.captureCharFrame()
+      expect(frame).toContain("usage/rate limit")
+      expect(frame).toContain("✗")
+      // the failed assistant meta row must not show a green success mark
+      expect(frame).not.toMatch(/✓\s*Build · DeepSeek V4\.1 Flash Free/)
+    } finally {
+      await setup.dispose()
+    }
+  })
+
   test("shows busy status without a ticking elapsed timer", async () => {
     const frame = await renderState({ status: "Thinking", busy: true }, 100, 30)
     expect(frame).toContain("Thinking")
