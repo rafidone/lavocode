@@ -339,21 +339,23 @@ describe("App render smoke", () => {
         message: 'opencode model "deepseek-v4.1-flash-free" hit a usage/rate limit (HTTP 429). Try /models to switch.',
       } as Event
       yield { type: "session.status", sessionId: session.id, status: "error" } as Event
+      // keep stream open so the app doesn't reconnect-loop during the assertion window
+      await new Promise(() => {})
     }
-    const errorClient: TuiClient = {
-      ...client,
-      events: () => errorEvents(),
-      models: async () => readyModels,
-    }
+    const errorClient: TuiClient = { ...client, events: () => errorEvents(), models: async () => readyModels }
+    setActiveTheme("lavocode-mono")
     const setup = await testRender(
       () => <App client={errorClient} session={session} projectPath="/workspace" initial={{ status: "Ready" }} />,
       { width: 120, height: 40 },
     )
     try {
-      await setup.renderOnce()
-      await new Promise((r) => setTimeout(r, 80))
-      await setup.renderOnce()
-      const frame = setup.captureCharFrame()
+      let frame = ""
+      for (let i = 0; i < 20; i++) {
+        await setup.renderOnce()
+        await new Promise((r) => setTimeout(r, 25))
+        frame = setup.captureCharFrame()
+        if (frame.includes("usage/rate limit")) break
+      }
       expect(frame).toContain("usage/rate limit")
       expect(frame).toContain("✗")
       // the failed assistant meta row must not show a green success mark
