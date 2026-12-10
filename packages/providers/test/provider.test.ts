@@ -476,6 +476,55 @@ describe("provider registry", () => {
     }
   })
 
+  test("surfaces 429 free-usage limit as a clean actionable error", async () => {
+    const server = Bun.serve({
+      port: 0,
+      fetch() {
+        return new Response(
+          JSON.stringify({
+            type: "error",
+            error: {
+              type: "FreeUsageLimitError",
+              message:
+                "Free usage limit reached. Free models work in OpenCode (https://opencode.ai); subscribe to OpenCode Go to keep going: https://opencode.ai/go",
+            },
+          }),
+          { status: 429, headers: { "content-type": "application/json" } },
+        )
+      },
+    })
+    try {
+      const config = {
+        ...defaultConfig(),
+        defaultModel: "opencode:big-pickle",
+        providers: {
+          ...defaultConfig().providers,
+          opencode: { enabled: true, baseURL: server.url.toString().replace(/\/$/, "") + "/v1" },
+        },
+      }
+      const chunks: StreamChunk[] = []
+      for await (const chunk of streamModel(
+        {
+          modelId: "opencode:big-pickle",
+          system: "system",
+          messages: [{ role: "user", content: [{ type: "text", text: "hi" }] }],
+          tools: [],
+        },
+        config,
+      )) {
+        chunks.push(chunk)
+      }
+      const err = chunks.find((c): c is Extract<StreamChunk, { type: "error" }> => c.type === "error")
+      expect(err?.message).toContain("usage/rate limit")
+      expect(err?.message).toContain("big-pickle")
+      expect(err?.message).toContain("/models")
+      expect(err?.message).not.toContain('{"type":"error"')
+      expect(err?.message).not.toContain("opencode serve")
+    } finally {
+      server.stop(true)
+    }
+  })
+
   test("runs opencode built-in models standalone without opencode serve/service", async () => {
     const previousURL = process.env.OPENCODE_SERVICE_URL
     const previousPassword = process.env.OPENCODE_SERVICE_PASSWORD

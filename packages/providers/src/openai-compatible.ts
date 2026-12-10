@@ -49,19 +49,45 @@ export async function* openAICompatible(ctx: ProviderContext): AsyncGenerator<St
     }),
   })
   if (!response.ok) {
-    const body = (await response.text()).slice(0, 300)
+    const raw = (await response.text()).slice(0, 500)
+    let parsedMessage = ""
+    let errorType = ""
+    try {
+      const obj = JSON.parse(raw) as { error?: { message?: string; type?: string } | string; message?: string }
+      if (typeof obj.error === "string") parsedMessage = obj.error
+      else if (obj.error && typeof obj.error === "object") {
+        parsedMessage = typeof obj.error.message === "string" ? obj.error.message : ""
+        errorType = typeof obj.error.type === "string" ? obj.error.type : ""
+      } else if (typeof obj.message === "string") parsedMessage = obj.message
+    } catch {}
+
     if (ctx.provider === "lavocode") {
       yield {
         type: "error",
-        message: `Lavocode gateway at ${ctx.baseURL} is unavailable or misconfigured (HTTP ${response.status}). Run /connect lavocode <url>. ${body}`,
+        message: `Lavocode gateway at ${ctx.baseURL} is unavailable or misconfigured (HTTP ${response.status}). Run /connect lavocode <url>. ${parsedMessage || raw}`,
       }
     } else if (response.status === 401 || response.status === 403) {
       yield {
         type: "error",
         message: `${ctx.provider} rejected the API key (HTTP ${response.status}). Run /connect ${ctx.provider} <api-key>.`,
       }
+    } else if (response.status === 429) {
+      const limit =
+        /freeusage|free usage|usage limit|quota|rate.?limit/i.test(`${errorType} ${parsedMessage}`) ||
+        /freeusage|free usage|usage limit|quota|rate.?limit/i.test(raw)
+      if (limit) {
+        yield {
+          type: "error",
+          message: `${ctx.provider} model "${ctx.model}" hit a usage/rate limit (HTTP 429). ${parsedMessage ? parsedMessage + " " : ""}Try /models to switch to another available model or /connect ${ctx.provider} with your own key.`,
+        }
+      } else {
+        yield {
+          type: "error",
+          message: `${ctx.provider} rate limited the request (HTTP 429). ${parsedMessage || raw.slice(0, 200)} Try again shortly or switch models with /models.`,
+        }
+      }
     } else {
-      yield { type: "error", message: `${ctx.provider} returned ${response.status}: ${body}` }
+      yield { type: "error", message: `${ctx.provider} returned ${response.status}: ${parsedMessage || raw}` }
     }
     return
   }
