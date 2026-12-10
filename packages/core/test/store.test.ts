@@ -52,6 +52,18 @@ describe("SessionStore", () => {
     expect(store.pending(session.id)).toHaveLength(0)
   })
 
+  test("falls back legacy opencode session models to the OpenRouter free default", async () => {
+    const { store } = await setup()
+    const legacy = store.createSession("/tmp/project", { modelId: "opencode:big-pickle" })
+    expect(legacy.modelId).toBe("openrouter:nvidia/nemotron-3-ultra-550b-a55b:free")
+    expect(store.getSession(legacy.id)?.modelId).toBe("openrouter:nvidia/nemotron-3-ultra-550b-a55b:free")
+
+    // Simulate an old DB row written before migration.
+    store.db.query("UPDATE sessions SET model_id = ? WHERE id = ?").run("opencode:deepseek-v4.1-flash-free", legacy.id)
+    expect(store.getSession(legacy.id)?.modelId).toBe("openrouter:nvidia/nemotron-3-ultra-550b-a55b:free")
+    expect(store.listSessions()[0]?.modelId).toBe("openrouter:nvidia/nemotron-3-ultra-550b-a55b:free")
+  })
+
   test("events support replay after a sequence", async () => {
     const { store, bus } = await setup()
     const published: string[] = []

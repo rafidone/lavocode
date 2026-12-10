@@ -157,6 +157,7 @@ export class SessionStore {
   }
 
   private rowToSession(row: SessionRow): Session {
+    const modelId = this.normalizeModelId(row.model_id)
     return {
       id: row.id,
       projectId: row.project_id,
@@ -164,7 +165,7 @@ export class SessionStore {
       agentId: row.agent_id,
       mode: row.mode as Mode,
       status: row.status as SessionStatus,
-      modelId: row.model_id,
+      modelId,
       createdAt: row.created_at,
       updatedAt: row.updated_at,
     }
@@ -183,6 +184,12 @@ export class SessionStore {
     return id
   }
 
+  private normalizeModelId(modelId: string | undefined): string {
+    const fallback = "openrouter:nvidia/nemotron-3-ultra-550b-a55b:free"
+    if (!modelId || modelId.startsWith("opencode:")) return fallback
+    return modelId
+  }
+
   createSession(
     rootPath: string,
     options: { agentId?: string; mode?: Mode; modelId?: string; title?: string } = {},
@@ -196,7 +203,7 @@ export class SessionStore {
       agentId: options.agentId ?? "build",
       mode: options.mode ?? "build",
       status: "idle",
-      modelId: options.modelId ?? "opencode:big-pickle",
+      modelId: this.normalizeModelId(options.modelId),
       createdAt: now,
       updatedAt: now,
     }

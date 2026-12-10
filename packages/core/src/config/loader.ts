@@ -89,8 +89,26 @@ async function readJson(path: string): Promise<Record<string, unknown> | undefin
   }
 }
 
+const FALLBACK_DEFAULT_MODEL = "openrouter:nvidia/nemotron-3-ultra-550b-a55b:free"
+
+function normalizeLegacyConfig(raw: Record<string, unknown>): Record<string, unknown> {
+  const out = { ...raw }
+  if (typeof out.defaultModel === "string" && out.defaultModel.startsWith("opencode:")) {
+    out.defaultModel = FALLBACK_DEFAULT_MODEL
+  }
+  const providers = out.providers
+  if (providers && typeof providers === "object" && !Array.isArray(providers)) {
+    const next = { ...(providers as Record<string, unknown>) }
+    delete (next as Record<string, unknown>).opencode
+    out.providers = next
+  }
+  return out
+}
+
 function parseWithDefaults(raw: Record<string, unknown>): ConfigType {
-  return Config.parse(interpolate(merge(defaultConfig() as unknown as Record<string, unknown>, raw)))
+  return Config.parse(
+    interpolate(merge(defaultConfig() as unknown as Record<string, unknown>, normalizeLegacyConfig(raw))),
+  )
 }
 
 export async function loadConfig(projectRoot?: string): Promise<ConfigType> {

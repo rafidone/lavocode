@@ -6,7 +6,6 @@ import { gemini } from "../src/gemini.js"
 import { ollama } from "../src/ollama.js"
 import {
   checkConnection,
-  clearModelCache,
   listModels,
   listReadyModels,
   parseModel,
@@ -339,47 +338,22 @@ describe("provider registry", () => {
     expect(await unavailableReason("lavocode/free-default", config)).toContain("unreachable")
   })
 
-  test("advertises only the curated catalog with Big Pickle first", async () => {
+  test("advertises only curated models with OpenRouter free defaults and no opencode models", async () => {
     const models = await listModels(defaultConfig())
-    expect(models.find((model) => model.id === "opencode:big-pickle")?.status).toBeDefined()
-    expect(models[0]?.id).toBe("opencode:big-pickle")
-    expect(models.length).toBeLessThan(20)
+    expect(models[0]?.id).toBe("openrouter:nvidia/nemotron-3-ultra-550b-a55b:free")
+    expect(models.some((model) => model.provider === ("opencode" as any))).toBe(false)
+    expect(models.some((model) => model.id.startsWith("opencode:"))).toBe(false)
+    expect(models.some((model) => model.id === "openrouter:nvidia/nemotron-3.5-lightning:free")).toBe(true)
+    expect(models.some((model) => model.id === "openrouter:google/gemma-4-31b-it:free")).toBe(true)
+    expect(models.some((model) => model.id.endsWith(":free") && model.provider === "openrouter")).toBe(true)
+    expect(models.length).toBeLessThan(30)
     expect(models.some((model) => model.id === "openrouter:google/gemini-2.0-flash-001")).toBe(false)
-    expect(models.some((model) => model.id === "gemini:gemini-2.5-flash")).toBe(true)
   })
 
-  test("marks built-in OpenCode models ready without opencode service", async () => {
-    const previousURL = process.env.OPENCODE_SERVICE_URL
-    const previousPassword = process.env.OPENCODE_SERVICE_PASSWORD
-    delete process.env.OPENCODE_SERVICE_URL
-    delete process.env.OPENCODE_SERVICE_PASSWORD
-    clearModelCache()
-    try {
-      const config = defaultConfig()
-      config.gatewayURL = "http://127.0.0.1:1"
-      for (const provider of ["lavocode", "anthropic", "openai", "gemini", "openrouter", "groq", "ollama"] as const) {
-        config.providers[provider] = { enabled: false }
-      }
-      config.providers.opencode = { enabled: true }
-      const models = (await listModels(config)).filter((model) => model.provider === "opencode")
-      expect(models.map((model) => model.id)).toEqual([
-        "opencode:big-pickle",
-        "opencode:seaglass-alpha-free",
-        "opencode:deepseek-v4.1-flash-free",
-        "opencode:hy4-flash-free",
-      ])
-      expect(models.every((model) => model.status === "ready")).toBe(true)
-      expect(models.some((model) => (model.statusMessage ?? "").toLowerCase().includes("opencode service"))).toBe(false)
-      for (const id of models.map((m) => m.id)) expect(await unavailableReason(id, config)).toBeUndefined()
-      const ready = await listReadyModels(config)
-      expect(ready.map((model) => model.id)).toEqual(models.map((model) => model.id))
-    } finally {
-      if (previousURL === undefined) delete process.env.OPENCODE_SERVICE_URL
-      else process.env.OPENCODE_SERVICE_URL = previousURL
-      if (previousPassword === undefined) delete process.env.OPENCODE_SERVICE_PASSWORD
-      else process.env.OPENCODE_SERVICE_PASSWORD = previousPassword
-      clearModelCache()
-    }
+  test("legacy opencode sessions/config model ids are not selectable curated models", async () => {
+    const config = defaultConfig()
+    expect(config.defaultModel).toBe("openrouter:nvidia/nemotron-3-ultra-550b-a55b:free")
+    expect(await unavailableReason("opencode:big-pickle", config)).toContain("Unknown provider")
   })
 
   test("verifies connection details before accepting them", async () => {
@@ -485,8 +459,7 @@ describe("provider registry", () => {
             type: "error",
             error: {
               type: "FreeUsageLimitError",
-              message:
-                "Free usage limit reached. Free models work in OpenCode (https://opencode.ai); subscribe to OpenCode Go to keep going: https://opencode.ai/go",
+              message: "Free usage limit reached for this model.",
             },
           }),
           { status: 429, headers: { "content-type": "application/json" } },
@@ -496,16 +469,16 @@ describe("provider registry", () => {
     try {
       const config = {
         ...defaultConfig(),
-        defaultModel: "opencode:big-pickle",
+        defaultModel: "openrouter:nvidia/nemotron-3-ultra-550b-a55b:free",
         providers: {
           ...defaultConfig().providers,
-          opencode: { enabled: true, baseURL: server.url.toString().replace(/\/$/, "") + "/v1" },
+          openrouter: { enabled: true, apiKey: "test-key", baseURL: server.url.toString().replace(/\/$/, "") + "/v1" },
         },
       }
       const chunks: StreamChunk[] = []
       for await (const chunk of streamModel(
         {
-          modelId: "opencode:big-pickle",
+          modelId: "openrouter:nvidia/nemotron-3-ultra-550b-a55b:free",
           system: "system",
           messages: [{ role: "user", content: [{ type: "text", text: "hi" }] }],
           tools: [],
@@ -516,29 +489,25 @@ describe("provider registry", () => {
       }
       const err = chunks.find((c): c is Extract<StreamChunk, { type: "error" }> => c.type === "error")
       expect(err?.message).toContain("usage/rate limit")
-      expect(err?.message).toContain("big-pickle")
+      expect(err?.message).toContain("nvidia/nemotron-3-ultra-550b-a55b:free")
       expect(err?.message).toContain("/models")
       expect(err?.message).not.toContain('{"type":"error"')
-      expect(err?.message).not.toContain("opencode serve")
+      expect(err?.message).not.toContain("opencode")
     } finally {
       server.stop(true)
     }
   })
 
-  test("runs opencode built-in models standalone without opencode serve/service", async () => {
-    const previousURL = process.env.OPENCODE_SERVICE_URL
-    const previousPassword = process.env.OPENCODE_SERVICE_PASSWORD
-    delete process.env.OPENCODE_SERVICE_URL
-    delete process.env.OPENCODE_SERVICE_PASSWORD
-    clearModelCache()
+  test("streams OpenRouter free model through OpenAI-compatible provider", async () => {
     const server = Bun.serve({
       port: 0,
       fetch(request) {
         const url = new URL(request.url)
-        if (url.pathname === "/v1/models") return Response.json({ data: [{ id: "big-pickle" }] })
+        if (url.pathname === "/v1/models")
+          return Response.json({ data: [{ id: "nvidia/nemotron-3-ultra-550b-a55b:free" }] })
         if (url.pathname === "/v1/chat/completions") {
           const body =
-            `data: {"choices":[{"delta":{"content":"hello from big-pickle"}}]}\n\n` +
+            `data: {"choices":[{"delta":{"content":"hello from openrouter"}}]}\n\n` +
             `data: {"choices":[{"delta":{},"finish_reason":"stop"}],"usage":{"prompt_tokens":3,"completion_tokens":4}}\n\n` +
             `data: [DONE]\n\n`
           return new Response(body, { headers: { "content-type": "text/event-stream" } })
@@ -549,21 +518,20 @@ describe("provider registry", () => {
     try {
       const config = {
         ...defaultConfig(),
-        defaultModel: "opencode:big-pickle",
+        defaultModel: "openrouter:nvidia/nemotron-3-ultra-550b-a55b:free",
         providers: {
           ...defaultConfig().providers,
-          opencode: { enabled: true, baseURL: server.url.toString().replace(/\/$/, "") + "/v1" },
+          openrouter: { enabled: true, apiKey: "test-key", baseURL: server.url.toString().replace(/\/$/, "") + "/v1" },
         },
       }
 
       const models = await listReadyModels(config)
-      expect(models.some((model) => model.id === "opencode:big-pickle")).toBe(true)
-      expect(await unavailableReason("opencode:big-pickle", config)).toBeUndefined()
+      expect(models.some((model) => model.id === "openrouter:nvidia/nemotron-3-ultra-550b-a55b:free")).toBe(true)
 
       const chunks: StreamChunk[] = []
       for await (const chunk of streamModel(
         {
-          modelId: "opencode:big-pickle",
+          modelId: "openrouter:nvidia/nemotron-3-ultra-550b-a55b:free",
           system: "system",
           messages: [{ role: "user", content: [{ type: "text", text: "hi" }] }],
           tools: [],
@@ -572,18 +540,13 @@ describe("provider registry", () => {
       )) {
         chunks.push(chunk)
       }
-      expect(chunks.some((chunk) => chunk.type === "text.delta" && chunk.text === "hello from big-pickle")).toBe(true)
+      expect(chunks.some((chunk) => chunk.type === "text.delta" && chunk.text === "hello from openrouter")).toBe(true)
       expect(
         chunks.some((chunk) => chunk.type === "usage" && chunk.inputTokens === 3 && chunk.outputTokens === 4),
       ).toBe(true)
       expect(chunks.some((chunk) => chunk.type === "finish" && chunk.reason === "stop")).toBe(true)
       expect(chunks.some((chunk) => chunk.type === "error")).toBe(false)
     } finally {
-      if (previousURL === undefined) delete process.env.OPENCODE_SERVICE_URL
-      else process.env.OPENCODE_SERVICE_URL = previousURL
-      if (previousPassword === undefined) delete process.env.OPENCODE_SERVICE_PASSWORD
-      else process.env.OPENCODE_SERVICE_PASSWORD = previousPassword
-      clearModelCache()
       server.stop(true)
     }
   })

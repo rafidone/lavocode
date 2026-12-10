@@ -235,14 +235,12 @@ async function commandConnect(rest: string[]) {
   const provider = rest[0]
   const parsed = ProviderId.safeParse(provider)
   if (!parsed.success) {
-    console.error(
-      "Usage: lavocode connect <opencode|lavocode|ollama|openrouter|gemini|groq|openai|anthropic> [api-key|url]",
-    )
+    console.error("Usage: lavocode connect <lavocode|openrouter|gemini|groq|ollama|openai|anthropic> [api-key|url]")
     process.exitCode = 1
     return
   }
   let apiKey = rest[1]
-  if (!apiKey && !["lavocode", "ollama", "opencode"].includes(parsed.data)) {
+  if (!apiKey && !["lavocode", "ollama"].includes(parsed.data)) {
     apiKey = await askSecret(`API key for ${parsed.data}: `)
   }
   await withConnection(process.cwd(), async ({ client }) => {

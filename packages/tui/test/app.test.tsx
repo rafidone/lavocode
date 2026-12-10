@@ -24,7 +24,7 @@ const session: Session = {
   agentId: "build",
   mode: "build",
   status: "idle",
-  modelId: "opencode:big-pickle",
+  modelId: "openrouter:nvidia/nemotron-3-ultra-550b-a55b:free",
   createdAt: 1,
   updatedAt: 1,
 }
@@ -48,26 +48,26 @@ const secondSession: Session = {
 
 const readyModels: ModelInfo[] = [
   {
-    id: "opencode:big-pickle",
-    provider: "opencode",
-    name: "Big Pickle",
-    contextWindow: 200000,
+    id: "openrouter:nvidia/nemotron-3-ultra-550b-a55b:free",
+    provider: "openrouter",
+    name: "Nemotron 3 Ultra 550B (OpenRouter Free)",
+    contextWindow: 1000000,
     tools: true,
     reasoning: true,
     costTier: "free",
     status: "ready",
-    statusMessage: "OpenCode free model ready",
+    statusMessage: "OpenRouter API key configured",
   },
   {
-    id: "opencode:deepseek-v4.1-flash-free",
-    provider: "opencode",
-    name: "DeepSeek V4.1 Flash Free",
-    contextWindow: 200000,
+    id: "openrouter:nvidia/nemotron-3.5-lightning:free",
+    provider: "openrouter",
+    name: "Nemotron 3.5 Lightning (OpenRouter Free)",
+    contextWindow: 1000000,
     tools: true,
-    reasoning: true,
+    reasoning: false,
     costTier: "free",
     status: "ready",
-    statusMessage: "OpenCode free model ready",
+    statusMessage: "OpenRouter API key configured",
   },
 ]
 
@@ -329,13 +329,13 @@ describe("App render smoke", () => {
             title: "Lavocode",
             text: "working...",
             status: "error",
-            modelId: "opencode:deepseek-v4.1-flash-free",
+            modelId: "openrouter:nvidia/nemotron-3.5-lightning:free",
           },
           {
             id: "s1",
             kind: "system",
             title: "Error",
-            text: 'opencode model "deepseek-v4.1-flash-free" hit a usage/rate limit (HTTP 429). Try /models to switch.',
+            text: 'openrouter model "nvidia/nemotron-3.5-lightning:free" hit a usage/rate limit (HTTP 429). Try /models to switch.',
             tone: "error",
           },
         ],
@@ -343,9 +343,10 @@ describe("App render smoke", () => {
       120,
       40,
     )
-    expect(frame).toContain("usage/rate limit")
+    expect(frame).toContain("usage/rate")
+    expect(frame).toContain("429")
     expect(frame).toContain("✗")
-    expect(frame).not.toMatch(/✓\s*Build · DeepSeek V4\.1 Flash Free/)
+    expect(frame).not.toMatch(/✓\s*Build · Nemotron 3\.5 Lightning \(OpenRouter Free\)/)
   })
 
   test("shows busy status without a ticking elapsed timer", async () => {
@@ -407,7 +408,12 @@ describe("App render smoke", () => {
         return { ...session, id: "session-created", modelId: input.modelId ?? session.modelId }
       },
     }
-    const setup = await renderSetup({ draft: true, modelId: "opencode:big-pickle" }, 140, 30, draftClient)
+    const setup = await renderSetup(
+      { draft: true, modelId: "openrouter:nvidia/nemotron-3-ultra-550b-a55b:free" },
+      140,
+      30,
+      draftClient,
+    )
     try {
       await setup.flush()
       setup.mockInput.pressKeys(["hi"])
@@ -419,9 +425,9 @@ describe("App render smoke", () => {
         frame = setup.captureCharFrame()
         if (createdInput?.modelId && frame.includes("Big Pickle")) break
       }
-      expect(createdInput?.modelId).toBe("opencode:big-pickle")
-      expect(createdInput?.prompt?.modelId).toBe("opencode:big-pickle")
-      expect(frame.includes("Big Pickle") || frame.includes("big-pickle")).toBe(true)
+      expect(createdInput?.modelId).toBe("openrouter:nvidia/nemotron-3-ultra-550b-a55b:free")
+      expect(createdInput?.prompt?.modelId).toBe("openrouter:nvidia/nemotron-3-ultra-550b-a55b:free")
+      expect(frame.includes("Nemotron 3 Ultra") || frame.includes("nemotron-3-ultra")).toBe(true)
     } finally {
       await setup.dispose()
     }
@@ -432,7 +438,7 @@ describe("App render smoke", () => {
     const switchingClient: TuiClient = {
       ...client,
       models: async () => readyModels,
-      getConfig: async () => ({ ...defaultConfig(), defaultModel: "opencode:deepseek-v4.1-flash-free" }),
+      getConfig: async () => ({ ...defaultConfig(), defaultModel: "openrouter:nvidia/nemotron-3.5-lightning:free" }),
       putConfig: async (config) => {
         savedDefaultModel = config.defaultModel
         return config
@@ -441,9 +447,15 @@ describe("App render smoke", () => {
     const setup = await renderSetup(
       {
         draft: true,
-        modelId: "opencode:deepseek-v4.1-flash-free",
+        modelId: "openrouter:nvidia/nemotron-3.5-lightning:free",
         overlay: { kind: "models" },
-        options: [{ label: "Big Pickle", value: "opencode:big-pickle", section: "Models" }],
+        options: [
+          {
+            label: "Nemotron 3 Ultra 550B (OpenRouter Free)",
+            value: "openrouter:nvidia/nemotron-3-ultra-550b-a55b:free",
+            section: "Models",
+          },
+        ],
       },
       140,
       30,
@@ -454,8 +466,8 @@ describe("App render smoke", () => {
       setup.mockInput.pressEnter()
       await Bun.sleep(50)
       await setup.flush()
-      expect(savedDefaultModel).toBe("opencode:big-pickle")
-      expect(setup.captureCharFrame()).toContain("Big Pickle")
+      expect(savedDefaultModel).toBe("openrouter:nvidia/nemotron-3-ultra-550b-a55b:free")
+      expect(setup.captureCharFrame()).toContain("Nemotron 3 Ultra")
     } finally {
       await setup.dispose()
     }

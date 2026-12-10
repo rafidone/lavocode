@@ -3523,7 +3523,7 @@ export function App(props: AppProps) {
   )
 }
 
-function makeDraftSession(projectPath: string, modelId = "opencode:big-pickle"): Session {
+function makeDraftSession(projectPath: string, modelId = "openrouter:nvidia/nemotron-3-ultra-550b-a55b:free"): Session {
   const now = Date.now()
   return {
     id: newId("draft"),

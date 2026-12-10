@@ -1260,7 +1260,6 @@
                         "type": "string",
                         "enum": [
                           "lavocode",
-                          "opencode",
                           "openrouter",
                           "gemini",
                           "groq",
@@ -1495,7 +1494,6 @@
                     "type": "string",
                     "enum": [
                       "lavocode",
-                      "opencode",
                       "openrouter",
                       "gemini",
                       "groq",
@@ -2353,7 +2351,6 @@
                                 "type": "string",
                                 "enum": [
                                   "lavocode",
-                                  "opencode",
                                   "openrouter",
                                   "gemini",
                                   "groq",

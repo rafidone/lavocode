@@ -61,11 +61,16 @@ describe("local service", () => {
   })
 
   test("serves only ready models and honors an explicit model on lazy session creation", async () => {
-    const previousURL = process.env.OPENCODE_SERVICE_URL
-    const previousPassword = process.env.OPENCODE_SERVICE_PASSWORD
-    delete process.env.OPENCODE_SERVICE_URL
-    delete process.env.OPENCODE_SERVICE_PASSWORD
     clearModelCache()
+    const mock = Bun.serve({
+      port: 0,
+      fetch(request) {
+        const url = new URL(request.url)
+        if (url.pathname === "/v1/models")
+          return Response.json({ data: [{ id: "nvidia/nemotron-3-ultra-550b-a55b:free" }] })
+        return new Response("not found", { status: 404 })
+      },
+    })
     try {
       home = await mkdtemp(join(tmpdir(), "lavocode-service-"))
       process.env.LAVOCODE_HOME = home
@@ -76,37 +81,39 @@ describe("local service", () => {
       for (const provider of ["lavocode", "anthropic", "openai", "gemini", "openrouter", "groq", "ollama"] as const) {
         config.providers[provider] = { enabled: false }
       }
-      config.providers.opencode = { enabled: true }
+      config.providers.openrouter = {
+        enabled: true,
+        apiKey: "test-key",
+        baseURL: mock.url.toString().replace(/\/$/, "") + "/v1",
+      }
       service = await startService({ projectPath, config, token: "test-token", port: 0 })
       const headers = { authorization: "Bearer test-token", "content-type": "application/json" }
 
       const modelsResponse = await fetch(`${service.info.url}/models`, { headers })
       expect(modelsResponse.status).toBe(200)
       const models = (await modelsResponse.json()) as Array<{ id: string; status?: string; statusMessage?: string }>
-      expect(models.map((model) => model.id)).toEqual([
-        "opencode:big-pickle",
-        "opencode:seaglass-alpha-free",
-        "opencode:deepseek-v4.1-flash-free",
-        "opencode:hy4-flash-free",
-      ])
+      const ids = models.map((model) => model.id)
+      expect(ids).toContain("openrouter:nvidia/nemotron-3-ultra-550b-a55b:free")
+      expect(ids).toContain("openrouter:nvidia/nemotron-3.5-lightning:free")
+      expect(ids).toContain("openrouter:nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free")
+      expect(ids).toContain("openrouter:google/gemma-4-31b-it:free")
+      expect(ids).toContain("openrouter:google/gemma-4-26b-a4b-it:free")
+      expect(ids.every((id) => id.startsWith("openrouter:"))).toBe(true)
+      expect(ids.some((id) => id.startsWith("opencode:"))).toBe(false)
       expect(models.every((model) => model.status === "ready")).toBe(true)
       expect(models.some((model) => model.statusMessage?.includes("No API key"))).toBe(false)
-      expect(models.some((model) => (model.statusMessage ?? "").toLowerCase().includes("opencode service"))).toBe(false)
 
       const created = await fetch(`${service.info.url}/session`, {
         method: "POST",
         headers,
-        body: JSON.stringify({ projectPath, modelId: "opencode:deepseek-v4.1-flash-free" }),
+        body: JSON.stringify({ projectPath, modelId: "openrouter:nvidia/nemotron-3.5-lightning:free" }),
       })
       expect(created.status).toBe(201)
       const createdSession = (await created.json()) as { id: string; modelId: string }
-      expect(createdSession.modelId).toBe("opencode:deepseek-v4.1-flash-free")
-      expect(service.store.getSession(createdSession.id)?.modelId).toBe("opencode:deepseek-v4.1-flash-free")
+      expect(createdSession.modelId).toBe("openrouter:nvidia/nemotron-3.5-lightning:free")
+      expect(service.store.getSession(createdSession.id)?.modelId).toBe("openrouter:nvidia/nemotron-3.5-lightning:free")
     } finally {
-      if (previousURL === undefined) delete process.env.OPENCODE_SERVICE_URL
-      else process.env.OPENCODE_SERVICE_URL = previousURL
-      if (previousPassword === undefined) delete process.env.OPENCODE_SERVICE_PASSWORD
-      else process.env.OPENCODE_SERVICE_PASSWORD = previousPassword
+      mock.stop(true)
       clearModelCache()
     }
   }, 30_000)

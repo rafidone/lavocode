@@ -71,10 +71,6 @@ async function readinessFor(provider: ProviderId, config: Config): Promise<Readi
   if (config.providers[provider]?.enabled === false) {
     return { status: "unavailable", message: `Provider ${provider} is disabled in configuration.` }
   }
-  if (provider === "opencode") {
-    const baseURL = (config.providers.opencode?.baseURL ?? "https://opencode.ai/zen/v1").replace(/\/$/, "")
-    return { status: "ready", message: `OpenCode free models available (${baseURL})` }
-  }
   if (provider === "lavocode") {
     const gateway = config.gatewayURL.replace(/\/$/, "")
     return cachedReadiness(`lavocode:${gateway}`, async () => {
@@ -159,9 +155,6 @@ async function curatedModelsFor(provider: ProviderId, config: Config): Promise<M
   if (provider === "ollama") return (await inspectOllama(config)).models
   const template = catalogFor(provider)
   if (template.length === 0) return []
-  if (provider === "opencode") {
-    return withStatus(template, { status: "ready", message: "OpenCode free model ready" })
-  }
   return withStatus(template, await readinessFor(provider, config))
 }
 
@@ -195,10 +188,6 @@ const openAIBaseURLs: Partial<Record<ProviderId, (config: Config) => string>> = 
 }
 
 const providers: Record<ProviderId, Provider> = {
-  opencode: openAICompatibleProvider(
-    "opencode",
-    (config) => config.providers.opencode?.baseURL ?? "https://opencode.ai/zen/v1",
-  ),
   anthropic: {
     id: "anthropic",
     async listModels(config) {
@@ -238,7 +227,22 @@ const providers: Record<ProviderId, Provider> = {
       )
     },
   },
-  openrouter: openAICompatibleProvider("openrouter", () => "https://openrouter.ai/api/v1"),
+  openrouter: {
+    id: "openrouter",
+    async listModels(config) {
+      return curatedModelsFor("openrouter", config)
+    },
+    stream(model, input, config, signal) {
+      const baseURL = (config.providers.openrouter?.baseURL ?? "https://openrouter.ai/api/v1").replace(/\/$/, "")
+      return openAICompatible({
+        ...contextFor("openrouter", model, input, config, baseURL, config.providers.openrouter?.apiKey, signal),
+        headers: {
+          "HTTP-Referer": "https://lavocode.dev",
+          "X-Title": "Lavocode",
+        },
+      })
+    },
+  },
   groq: openAICompatibleProvider("groq", () => "https://api.groq.com/openai/v1"),
   ollama: {
     id: "ollama",
@@ -332,10 +336,6 @@ export async function unavailableReason(modelId: string, config: Config): Promis
     return `Model "${modelId}" is not in the curated catalog. Run /models to choose a supported model.`
   }
 
-  if (provider === "opencode") {
-    return undefined
-  }
-
   if (provider === "ollama") {
     const installed = await inspectOllama(config)
     if (!installed.reachable) {
@@ -387,16 +387,6 @@ async function probeConnection(input: ConnectionInput, candidate: Config): Promi
       return response.ok
         ? { ok: true, message: "Ollama reachable" }
         : { ok: false, message: `Ollama returned HTTP ${response.status}. Check the base URL and try again.` }
-    }
-    if (input.provider === "opencode") {
-      const url = (input.baseURL || candidate.providers.opencode?.baseURL || "https://opencode.ai/zen/v1").replace(
-        /\/$/,
-        "",
-      )
-      const response = await fetch(`${url}/models`, { signal: AbortSignal.timeout(CONNECTION_TIMEOUT_MS) })
-      return response.ok
-        ? { ok: true, message: "OpenCode models reachable" }
-        : { ok: false, message: `OpenCode provider returned HTTP ${response.status}. Check the URL or network.` }
     }
     if (input.provider === "gemini") {
       const apiKey = candidate.providers.gemini?.apiKey ?? ""
@@ -462,9 +452,6 @@ function streamErrorMessage(provider: ProviderId, config: Config, message: strin
   }
   if (provider === "ollama") {
     return `Ollama is unreachable at ${ollamaBaseURL(config)}. Start Ollama or run /connect ollama <base-url>.`
-  }
-  if (provider === "opencode") {
-    return `OpenCode model endpoint is unreachable. Check your network or provider URL. ${message}`
   }
   return `${provider} is unreachable. Check the API key or base URL with /connect ${provider}. ${message}`
 }

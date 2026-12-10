@@ -94,7 +94,7 @@ describe("config loader", () => {
     }
     try {
       const config = await loadConfig()
-      expect(config.defaultModel).toBe("opencode:big-pickle")
+      expect(config.defaultModel).toBe("openrouter:nvidia/nemotron-3-ultra-550b-a55b:free")
       expect(config.installId).toBeString()
     } finally {
       console.warn = originalWarn
@@ -124,9 +124,28 @@ describe("config loader", () => {
     }
 
     expect(config?.maxSteps).toBe(40)
-    expect(config?.defaultModel).toBe("opencode:big-pickle")
+    expect(config?.defaultModel).toBe("openrouter:nvidia/nemotron-3-ultra-550b-a55b:free")
     expect(warnings.some((warning) => warning.includes("invalid config"))).toBe(true)
     const files = await readdir(dirname(paths.config))
     expect(files.some((file) => file.startsWith("config.json.corrupt-"))).toBe(true)
+  })
+
+  test("normalizes legacy opencode defaultModel/provider to OpenRouter free default", async () => {
+    const { loadConfig, paths } = await loadFresh()
+    await writeFile(
+      paths.config,
+      JSON.stringify({
+        defaultModel: "opencode:big-pickle",
+        providers: {
+          opencode: { enabled: true, baseURL: "https://opencode.ai/zen/v1" },
+          openrouter: { enabled: false },
+        },
+      }),
+    )
+
+    const config = await loadConfig()
+    expect(config.defaultModel).toBe("openrouter:nvidia/nemotron-3-ultra-550b-a55b:free")
+    expect((config.providers as Record<string, unknown>).opencode).toBeUndefined()
+    expect(config.providers.openrouter?.enabled).toBe(false)
   })
 })

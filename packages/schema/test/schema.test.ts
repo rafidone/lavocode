@@ -5,7 +5,7 @@ describe("schemas", () => {
   test("config defaults", () => {
     const config = defaultConfig()
     expect(config.version).toBe(1)
-    expect(config.defaultModel).toBe("opencode:big-pickle")
+    expect(config.defaultModel).toBe("openrouter:nvidia/nemotron-3-ultra-550b-a55b:free")
     expect(config.theme).toBe("lavocode-mono")
   })
 
