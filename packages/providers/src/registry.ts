@@ -3,12 +3,6 @@ import { withTimeoutSignal, streamTimeoutMs } from "./abort.js"
 import { anthropic } from "./anthropic.js"
 import { catalogFor, isCuratedModel, MODEL_CATALOG } from "./catalog.js"
 import { gemini } from "./gemini.js"
-import {
-  clearOpenCodeServiceCache,
-  opencodeServiceCatalog,
-  opencodeServiceStatus,
-  streamOpenCodeService,
-} from "./opencode-service.js"
 import { ollama } from "./ollama.js"
 import { openAICompatible } from "./openai-compatible.js"
 import type { Provider, ProviderContext } from "./types.js"
@@ -78,8 +72,8 @@ async function readinessFor(provider: ProviderId, config: Config): Promise<Readi
     return { status: "unavailable", message: `Provider ${provider} is disabled in configuration.` }
   }
   if (provider === "opencode") {
-    const catalog = await opencodeServiceCatalog()
-    return { status: catalog.status, message: catalog.message }
+    const baseURL = (config.providers.opencode?.baseURL ?? "https://opencode.ai/zen/v1").replace(/\/$/, "")
+    return { status: "ready", message: `OpenCode free models available (${baseURL})` }
   }
   if (provider === "lavocode") {
     const gateway = config.gatewayURL.replace(/\/$/, "")
@@ -166,17 +160,7 @@ async function curatedModelsFor(provider: ProviderId, config: Config): Promise<M
   const template = catalogFor(provider)
   if (template.length === 0) return []
   if (provider === "opencode") {
-    const catalog = await opencodeServiceCatalog()
-    if (catalog.status !== "ready") return withStatus(template, { status: catalog.status, message: catalog.message })
-    return template.map((model) =>
-      catalog.ids.has(model.id.slice("opencode:".length))
-        ? { ...model, status: "ready", statusMessage: catalog.message }
-        : {
-            ...model,
-            status: "unavailable",
-            statusMessage: "OpenCode no longer offers this model. Run /models to choose another free model.",
-          },
-    )
+    return withStatus(template, { status: "ready", message: "OpenCode free model ready" })
   }
   return withStatus(template, await readinessFor(provider, config))
 }
@@ -211,13 +195,10 @@ const openAIBaseURLs: Partial<Record<ProviderId, (config: Config) => string>> = 
 }
 
 const providers: Record<ProviderId, Provider> = {
-  opencode: {
-    id: "opencode",
-    async listModels(config) {
-      return curatedModelsFor("opencode", config)
-    },
-    stream: streamOpenCodeService,
-  },
+  opencode: openAICompatibleProvider(
+    "opencode",
+    (config) => config.providers.opencode?.baseURL ?? "https://opencode.ai/zen/v1",
+  ),
   anthropic: {
     id: "anthropic",
     async listModels(config) {
@@ -286,8 +267,6 @@ const MODEL_CACHE_TTL_MS = 30_000
 function modelCacheKey(config: Config): string {
   return JSON.stringify({
     gatewayURL: config.gatewayURL,
-    opencodeServiceURL: process.env.OPENCODE_SERVICE_URL ?? "",
-    opencodeServicePasswordSet: Boolean(process.env.OPENCODE_SERVICE_PASSWORD),
     providers: Object.fromEntries(
       (Object.keys(providers) as ProviderId[]).map((id) => [
         id,
@@ -305,7 +284,6 @@ export function clearModelCache() {
   modelCache.clear()
   inflightModels.clear()
   readinessCache.clear()
-  clearOpenCodeServiceCache()
 }
 
 export async function listModels(config: Config): Promise<ModelInfo[]> {
@@ -355,11 +333,6 @@ export async function unavailableReason(modelId: string, config: Config): Promis
   }
 
   if (provider === "opencode") {
-    const catalog = await opencodeServiceCatalog()
-    if (catalog.status !== "ready") return catalog.message
-    if (!catalog.ids.has(model)) {
-      return `OpenCode no longer offers "${model}". Run /models to choose another free model.`
-    }
     return undefined
   }
 
@@ -416,8 +389,14 @@ async function probeConnection(input: ConnectionInput, candidate: Config): Promi
         : { ok: false, message: `Ollama returned HTTP ${response.status}. Check the base URL and try again.` }
     }
     if (input.provider === "opencode") {
-      const status = await opencodeServiceStatus()
-      return { ok: status.status === "ready", message: status.message }
+      const url = (input.baseURL || candidate.providers.opencode?.baseURL || "https://opencode.ai/zen/v1").replace(
+        /\/$/,
+        "",
+      )
+      const response = await fetch(`${url}/models`, { signal: AbortSignal.timeout(CONNECTION_TIMEOUT_MS) })
+      return response.ok
+        ? { ok: true, message: "OpenCode models reachable" }
+        : { ok: false, message: `OpenCode provider returned HTTP ${response.status}. Check the URL or network.` }
     }
     if (input.provider === "gemini") {
       const apiKey = candidate.providers.gemini?.apiKey ?? ""
@@ -467,11 +446,7 @@ async function probeConnection(input: ConnectionInput, candidate: Config): Promi
 export async function checkConnection(config: Config, input: ConnectionInput): Promise<ConnectionCheck> {
   const candidate = candidateConfig(config, input)
   const needsProbe =
-    Boolean(input.apiKey) ||
-    Boolean(input.baseURL) ||
-    input.provider === "opencode" ||
-    input.provider === "ollama" ||
-    input.provider === "lavocode"
+    Boolean(input.apiKey) || Boolean(input.baseURL) || input.provider === "ollama" || input.provider === "lavocode"
   if (needsProbe) {
     const probe = await probeConnection(input, candidate)
     if (!probe.ok) return { ok: false, message: probe.message, models: [] }
@@ -489,7 +464,7 @@ function streamErrorMessage(provider: ProviderId, config: Config, message: strin
     return `Ollama is unreachable at ${ollamaBaseURL(config)}. Start Ollama or run /connect ollama <base-url>.`
   }
   if (provider === "opencode") {
-    return "OpenCode service is unreachable. Start OpenCode with `opencode serve`, then try again."
+    return `OpenCode model endpoint is unreachable. Check your network or provider URL. ${message}`
   }
   return `${provider} is unreachable. Check the API key or base URL with /connect ${provider}. ${message}`
 }

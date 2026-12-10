@@ -61,26 +61,10 @@ describe("local service", () => {
   })
 
   test("serves only ready models and honors an explicit model on lazy session creation", async () => {
-    const modelServer = Bun.serve({
-      port: 0,
-      fetch(request) {
-        if (new URL(request.url).pathname !== "/api/model") return new Response("not found", { status: 404 })
-        return Response.json({
-          data: ["big-pickle", "seaglass-alpha-free", "deepseek-v4.1-flash-free", "hy4-flash-free"].map((modelID) => ({
-            modelID,
-            providerID: "opencode",
-            status: "active",
-            enabled: true,
-            cost: [{ input: 0, output: 0 }],
-            capabilities: { tools: true },
-          })),
-        })
-      },
-    })
     const previousURL = process.env.OPENCODE_SERVICE_URL
     const previousPassword = process.env.OPENCODE_SERVICE_PASSWORD
-    process.env.OPENCODE_SERVICE_URL = modelServer.url.toString().replace(/\/$/, "")
-    process.env.OPENCODE_SERVICE_PASSWORD = "test-password"
+    delete process.env.OPENCODE_SERVICE_URL
+    delete process.env.OPENCODE_SERVICE_PASSWORD
     clearModelCache()
     try {
       home = await mkdtemp(join(tmpdir(), "lavocode-service-"))
@@ -107,6 +91,7 @@ describe("local service", () => {
       ])
       expect(models.every((model) => model.status === "ready")).toBe(true)
       expect(models.some((model) => model.statusMessage?.includes("No API key"))).toBe(false)
+      expect(models.some((model) => (model.statusMessage ?? "").toLowerCase().includes("opencode service"))).toBe(false)
 
       const created = await fetch(`${service.info.url}/session`, {
         method: "POST",
@@ -123,7 +108,6 @@ describe("local service", () => {
       if (previousPassword === undefined) delete process.env.OPENCODE_SERVICE_PASSWORD
       else process.env.OPENCODE_SERVICE_PASSWORD = previousPassword
       clearModelCache()
-      modelServer.stop(true)
     }
   }, 30_000)
 

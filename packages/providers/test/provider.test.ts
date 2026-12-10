@@ -3,7 +3,6 @@ import { defaultConfig, type StreamChunk, type StreamInput } from "@lavocode/sch
 import { streamTimeoutMs } from "../src/abort.js"
 import { anthropic } from "../src/anthropic.js"
 import { gemini } from "../src/gemini.js"
-import { clearOpenCodeServiceCache, streamOpenCodeService } from "../src/opencode-service.js"
 import { ollama } from "../src/ollama.js"
 import {
   checkConnection,
@@ -349,94 +348,11 @@ describe("provider registry", () => {
     expect(models.some((model) => model.id === "gemini:gemini-2.5-flash")).toBe(true)
   })
 
-  test("marks only active, free, tool-capable OpenCode models ready", async () => {
-    const server = Bun.serve({
-      port: 0,
-      fetch(request) {
-        if (new URL(request.url).pathname !== "/api/model") return new Response("not found", { status: 404 })
-        return Response.json({
-          data: [
-            {
-              modelID: "big-pickle",
-              providerID: "opencode",
-              status: "active",
-              enabled: true,
-              cost: [{ input: 0, output: 0 }],
-              capabilities: { tools: true },
-            },
-            {
-              modelID: "seaglass-alpha-free",
-              providerID: "opencode",
-              status: "active",
-              enabled: true,
-              cost: [{ input: 0, output: 0 }],
-              capabilities: { tools: true },
-            },
-            {
-              modelID: "deepseek-v4.1-flash-free",
-              providerID: "opencode",
-              status: "inactive",
-              enabled: true,
-              cost: [{ input: 0, output: 0 }],
-              capabilities: { tools: true },
-            },
-            {
-              modelID: "hy4-flash-free",
-              providerID: "opencode",
-              status: "active",
-              enabled: true,
-              cost: [{ input: 1, output: 1 }],
-              capabilities: { tools: true },
-            },
-          ],
-        })
-      },
-    })
+  test("marks built-in OpenCode models ready without opencode service", async () => {
     const previousURL = process.env.OPENCODE_SERVICE_URL
     const previousPassword = process.env.OPENCODE_SERVICE_PASSWORD
-    process.env.OPENCODE_SERVICE_URL = server.url.toString().replace(/\/$/, "")
-    process.env.OPENCODE_SERVICE_PASSWORD = "test-password"
-    clearModelCache()
-    try {
-      const config = defaultConfig()
-      const models = (await listModels(config)).filter((model) => model.provider === "opencode")
-      expect(models.find((model) => model.id === "opencode:big-pickle")?.status).toBe("ready")
-      expect(models.find((model) => model.id === "opencode:seaglass-alpha-free")?.status).toBe("ready")
-      expect(models.find((model) => model.id === "opencode:deepseek-v4.1-flash-free")?.status).toBe("unavailable")
-      expect(models.find((model) => model.id === "opencode:hy4-flash-free")?.status).toBe("unavailable")
-      expect(await unavailableReason("opencode:seaglass-alpha-free", config)).toBeUndefined()
-      expect(await unavailableReason("opencode:hy4-flash-free", config)).toContain("no longer offers")
-    } finally {
-      if (previousURL === undefined) delete process.env.OPENCODE_SERVICE_URL
-      else process.env.OPENCODE_SERVICE_URL = previousURL
-      if (previousPassword === undefined) delete process.env.OPENCODE_SERVICE_PASSWORD
-      else process.env.OPENCODE_SERVICE_PASSWORD = previousPassword
-      clearModelCache()
-      server.stop(true)
-    }
-  })
-
-  test("hides unconfigured and stale models from the ready list", async () => {
-    const server = Bun.serve({
-      port: 0,
-      fetch(request) {
-        if (new URL(request.url).pathname !== "/api/model") return new Response("not found", { status: 404 })
-        return Response.json({
-          data: ["big-pickle", "seaglass-alpha-free", "deepseek-v4.1-flash-free", "hy4-flash-free"].map((modelID) => ({
-            modelID,
-            providerID: "opencode",
-            status: "active",
-            enabled: true,
-            cost: [{ input: 0, output: 0 }],
-            capabilities: { tools: true },
-          })),
-        })
-      },
-    })
-    const previousURL = process.env.OPENCODE_SERVICE_URL
-    const previousPassword = process.env.OPENCODE_SERVICE_PASSWORD
-    process.env.OPENCODE_SERVICE_URL = server.url.toString().replace(/\/$/, "")
-    process.env.OPENCODE_SERVICE_PASSWORD = "test-password"
+    delete process.env.OPENCODE_SERVICE_URL
+    delete process.env.OPENCODE_SERVICE_PASSWORD
     clearModelCache()
     try {
       const config = defaultConfig()
@@ -445,22 +361,24 @@ describe("provider registry", () => {
         config.providers[provider] = { enabled: false }
       }
       config.providers.opencode = { enabled: true }
-      const ready = await listReadyModels(config)
-      expect(ready.map((model) => model.id)).toEqual([
+      const models = (await listModels(config)).filter((model) => model.provider === "opencode")
+      expect(models.map((model) => model.id)).toEqual([
         "opencode:big-pickle",
         "opencode:seaglass-alpha-free",
         "opencode:deepseek-v4.1-flash-free",
         "opencode:hy4-flash-free",
       ])
-      expect(ready.every((model) => model.status === "ready")).toBe(true)
-      expect(ready.some((model) => model.statusMessage?.includes("No API key"))).toBe(false)
+      expect(models.every((model) => model.status === "ready")).toBe(true)
+      expect(models.some((model) => (model.statusMessage ?? "").toLowerCase().includes("opencode service"))).toBe(false)
+      for (const id of models.map((m) => m.id)) expect(await unavailableReason(id, config)).toBeUndefined()
+      const ready = await listReadyModels(config)
+      expect(ready.map((model) => model.id)).toEqual(models.map((model) => model.id))
     } finally {
       if (previousURL === undefined) delete process.env.OPENCODE_SERVICE_URL
       else process.env.OPENCODE_SERVICE_URL = previousURL
       if (previousPassword === undefined) delete process.env.OPENCODE_SERVICE_PASSWORD
       else process.env.OPENCODE_SERVICE_PASSWORD = previousPassword
       clearModelCache()
-      server.stop(true)
     }
   })
 
@@ -558,262 +476,65 @@ describe("provider registry", () => {
     }
   })
 
-  test("streams Big Pickle through the local OpenCode service API", async () => {
+  test("runs opencode built-in models standalone without opencode serve/service", async () => {
+    const previousURL = process.env.OPENCODE_SERVICE_URL
+    const previousPassword = process.env.OPENCODE_SERVICE_PASSWORD
+    delete process.env.OPENCODE_SERVICE_URL
+    delete process.env.OPENCODE_SERVICE_PASSWORD
+    clearModelCache()
     const server = Bun.serve({
       port: 0,
       fetch(request) {
         const url = new URL(request.url)
-        if (!request.headers.get("authorization")?.startsWith("Basic ")) {
-          return new Response("unauthorized", { status: 401 })
-        }
-        if (url.pathname === "/api/config") return Response.json({})
-        if (url.pathname === "/api/session" && request.method === "POST") {
-          return Response.json({ data: { id: "ses_test" } })
-        }
-        if (url.pathname === "/api/session/ses_test/model") return new Response(null, { status: 204 })
-        if (url.pathname === "/api/event") {
-          const body = [
-            `data: ${JSON.stringify({ type: "session.text.delta", data: { sessionID: "ses_test", delta: "HI" } })}`,
-            "",
-            `data: ${JSON.stringify({ type: "session.execution.succeeded", data: { sessionID: "ses_test" } })}`,
-            "",
-          ].join("\n")
+        if (url.pathname === "/v1/models") return Response.json({ data: [{ id: "big-pickle" }] })
+        if (url.pathname === "/v1/chat/completions") {
+          const body =
+            `data: {"choices":[{"delta":{"content":"hello from big-pickle"}}]}\n\n` +
+            `data: {"choices":[{"delta":{},"finish_reason":"stop"}],"usage":{"prompt_tokens":3,"completion_tokens":4}}\n\n` +
+            `data: [DONE]\n\n`
           return new Response(body, { headers: { "content-type": "text/event-stream" } })
         }
-        if (url.pathname === "/api/session/ses_test/prompt") return Response.json({ data: {} })
-        if (url.pathname === "/api/session/ses_test/interrupt") return Response.json({ ok: true })
-        if (url.pathname === "/api/session/ses_test") return Response.json({ ok: true })
         return new Response("not found", { status: 404 })
       },
     })
-    const previousURL = process.env.OPENCODE_SERVICE_URL
-    const previousPassword = process.env.OPENCODE_SERVICE_PASSWORD
-    process.env.OPENCODE_SERVICE_URL = server.url.toString().replace(/\/$/, "")
-    process.env.OPENCODE_SERVICE_PASSWORD = "test-password"
-    clearModelCache()
     try {
+      const config = {
+        ...defaultConfig(),
+        defaultModel: "opencode:big-pickle",
+        providers: {
+          ...defaultConfig().providers,
+          opencode: { enabled: true, baseURL: server.url.toString().replace(/\/$/, "") + "/v1" },
+        },
+      }
+
+      const models = await listReadyModels(config)
+      expect(models.some((model) => model.id === "opencode:big-pickle")).toBe(true)
+      expect(await unavailableReason("opencode:big-pickle", config)).toBeUndefined()
+
       const chunks: StreamChunk[] = []
       for await (const chunk of streamModel(
         {
           modelId: "opencode:big-pickle",
-          system: "system",
-          messages: [{ role: "user", content: [{ type: "text", text: "Reply with exactly: HI" }] }],
-          tools: [],
-        },
-        defaultConfig(),
-      )) {
-        chunks.push(chunk)
-      }
-      expect(chunks.some((chunk) => chunk.type === "text.delta" && chunk.text === "HI")).toBe(true)
-      expect(chunks.some((chunk) => chunk.type === "finish" && chunk.reason === "stop")).toBe(true)
-      expect(chunks.some((chunk) => chunk.type === "error")).toBe(false)
-    } finally {
-      if (previousURL === undefined) delete process.env.OPENCODE_SERVICE_URL
-      else process.env.OPENCODE_SERVICE_URL = previousURL
-      if (previousPassword === undefined) delete process.env.OPENCODE_SERVICE_PASSWORD
-      else process.env.OPENCODE_SERVICE_PASSWORD = previousPassword
-      clearModelCache()
-      server.stop(true)
-    }
-  })
-
-  test("steers conversational prompts and denies the OpenCode question tool", async () => {
-    let instruction: unknown
-    let permissions: unknown
-    const server = Bun.serve({
-      port: 0,
-      async fetch(request) {
-        const url = new URL(request.url)
-        if (!request.headers.get("authorization")?.startsWith("Basic ")) {
-          return new Response("unauthorized", { status: 401 })
-        }
-        if (url.pathname === "/api/config") return Response.json({})
-        if (url.pathname === "/api/session" && request.method === "POST") {
-          return Response.json({ data: { id: "ses_test" } })
-        }
-        if (url.pathname === "/api/session/ses_test/model") return new Response(null, { status: 204 })
-        if (url.pathname === "/api/experimental/session/ses_test/instructions/entries/lavocode-conversation") {
-          instruction = await request.json()
-          return new Response(null, { status: 204 })
-        }
-        if (url.pathname === "/api/session/ses_test" && request.method === "PATCH") {
-          permissions = await request.json()
-          return new Response(null, { status: 204 })
-        }
-        if (url.pathname === "/api/event") {
-          const body = [
-            `data: ${JSON.stringify({ type: "session.text.delta", data: { sessionID: "ses_test", delta: "HI" } })}`,
-            "",
-            `data: ${JSON.stringify({ type: "session.execution.succeeded", data: { sessionID: "ses_test" } })}`,
-            "",
-          ].join("\n")
-          return new Response(body, { headers: { "content-type": "text/event-stream" } })
-        }
-        if (url.pathname === "/api/session/ses_test/prompt") return Response.json({ data: {} })
-        if (url.pathname === "/api/session/ses_test/interrupt") return Response.json({ ok: true })
-        if (url.pathname === "/api/session/ses_test") return Response.json({ ok: true })
-        return new Response("not found", { status: 404 })
-      },
-    })
-    const previousURL = process.env.OPENCODE_SERVICE_URL
-    const previousPassword = process.env.OPENCODE_SERVICE_PASSWORD
-    process.env.OPENCODE_SERVICE_URL = server.url.toString().replace(/\/$/, "")
-    process.env.OPENCODE_SERVICE_PASSWORD = "test-password"
-    clearModelCache()
-    try {
-      const chunks: StreamChunk[] = []
-      for await (const chunk of streamModel(
-        {
-          modelId: "opencode:big-pickle",
-          system: "system",
-          messages: [{ role: "user", content: [{ type: "text", text: "Can you work on a big project?" }] }],
-          tools: [],
-        },
-        defaultConfig(),
-      )) {
-        chunks.push(chunk)
-      }
-      expect(chunks.some((chunk) => chunk.type === "text.delta" && chunk.text === "HI")).toBe(true)
-      expect((instruction as { value?: string } | undefined)?.value).toContain("answer it directly")
-      expect((instruction as { value?: string } | undefined)?.value).toContain("do not use the question tool")
-      expect((permissions as { permissions?: unknown } | undefined)?.permissions).toEqual([
-        { action: "question", resource: "*", effect: "deny" },
-      ])
-    } finally {
-      if (previousURL === undefined) delete process.env.OPENCODE_SERVICE_URL
-      else process.env.OPENCODE_SERVICE_URL = previousURL
-      if (previousPassword === undefined) delete process.env.OPENCODE_SERVICE_PASSWORD
-      else process.env.OPENCODE_SERVICE_PASSWORD = previousPassword
-      clearModelCache()
-      server.stop(true)
-    }
-  })
-
-  test("keeps a streaming task alive beyond the idle timeout while events arrive", async () => {
-    const server = Bun.serve({
-      port: 0,
-      fetch(request) {
-        const url = new URL(request.url)
-        if (!request.headers.get("authorization")?.startsWith("Basic ")) {
-          return new Response("unauthorized", { status: 401 })
-        }
-        if (url.pathname === "/api/config") return Response.json({})
-        if (url.pathname === "/api/session" && request.method === "POST") {
-          return Response.json({ data: { id: "ses_test" } })
-        }
-        if (url.pathname === "/api/session/ses_test/model") return new Response(null, { status: 204 })
-        if (url.pathname === "/api/event") {
-          const encoder = new TextEncoder()
-          const body = new ReadableStream<Uint8Array>({
-            async start(controller) {
-              // 6 ticks at 120ms intervals outlast the 400ms idle deadline, but
-              // every tick refreshes it the way thinking/tool events do.
-              for (let index = 0; index < 6; index++) {
-                controller.enqueue(
-                  encoder.encode(
-                    `data: ${JSON.stringify({ type: "session.text.delta", data: { sessionID: "ses_test", delta: "tick" } })}\n\n`,
-                  ),
-                )
-                await Bun.sleep(120)
-              }
-              controller.enqueue(
-                encoder.encode(
-                  `data: ${JSON.stringify({ type: "session.execution.succeeded", data: { sessionID: "ses_test" } })}\n\n`,
-                ),
-              )
-              controller.close()
-            },
-          })
-          return new Response(body, { headers: { "content-type": "text/event-stream" } })
-        }
-        if (url.pathname === "/api/session/ses_test/prompt") return Response.json({ data: {} })
-        if (url.pathname === "/api/session/ses_test/interrupt") return Response.json({ ok: true })
-        if (url.pathname === "/api/session/ses_test") return Response.json({ ok: true })
-        return new Response("not found", { status: 404 })
-      },
-    })
-    const previousTimeout = process.env.LAVOCODE_STREAM_TIMEOUT_MS
-    const previousURL = process.env.OPENCODE_SERVICE_URL
-    const previousPassword = process.env.OPENCODE_SERVICE_PASSWORD
-    process.env.LAVOCODE_STREAM_TIMEOUT_MS = "400"
-    process.env.OPENCODE_SERVICE_URL = server.url.toString().replace(/\/$/, "")
-    process.env.OPENCODE_SERVICE_PASSWORD = "test-password"
-    clearModelCache()
-    try {
-      const chunks: StreamChunk[] = []
-      for await (const chunk of streamModel(
-        {
-          modelId: "opencode:big-pickle",
-          system: "system",
-          messages: [{ role: "user", content: [{ type: "text", text: "Build something real" }] }],
-          tools: [],
-        },
-        defaultConfig(),
-      )) {
-        chunks.push(chunk)
-      }
-      expect(chunks.filter((chunk) => chunk.type === "text.delta" && chunk.text === "tick")).toHaveLength(6)
-      expect(chunks.some((chunk) => chunk.type === "finish" && chunk.reason === "stop")).toBe(true)
-      expect(chunks.some((chunk) => chunk.type === "error")).toBe(false)
-    } finally {
-      if (previousTimeout === undefined) delete process.env.LAVOCODE_STREAM_TIMEOUT_MS
-      else process.env.LAVOCODE_STREAM_TIMEOUT_MS = previousTimeout
-      if (previousURL === undefined) delete process.env.OPENCODE_SERVICE_URL
-      else process.env.OPENCODE_SERVICE_URL = previousURL
-      if (previousPassword === undefined) delete process.env.OPENCODE_SERVICE_PASSWORD
-      else process.env.OPENCODE_SERVICE_PASSWORD = previousPassword
-      clearModelCache()
-      server.stop(true)
-    }
-  }, 10_000)
-
-  test("creates OpenCode service sessions in the project directory", async () => {
-    let directory: string | undefined
-    const server = Bun.serve({
-      port: 0,
-      async fetch(request) {
-        const url = new URL(request.url)
-        if (!request.headers.get("authorization")?.startsWith("Basic ")) {
-          return new Response("unauthorized", { status: 401 })
-        }
-        if (url.pathname === "/api/config") return Response.json({})
-        if (url.pathname === "/api/session" && request.method === "POST") {
-          const body = (await request.json()) as { directory?: string }
-          directory = body.directory
-          return Response.json({ data: { id: "ses_project" } })
-        }
-        return new Response("not found", { status: 404 })
-      },
-    })
-    const previousURL = process.env.OPENCODE_SERVICE_URL
-    const previousPassword = process.env.OPENCODE_SERVICE_PASSWORD
-    process.env.OPENCODE_SERVICE_URL = server.url.toString().replace(/\/$/, "")
-    process.env.OPENCODE_SERVICE_PASSWORD = "test-password"
-    clearOpenCodeServiceCache()
-    try {
-      const chunks: StreamChunk[] = []
-      // The later endpoints are deliberately missing, so the stream ends with an
-      // error once the session has been created. Only the directory matters here.
-      for await (const chunk of streamOpenCodeService(
-        "big-pickle",
-        {
-          modelId: "opencode:big-pickle",
-          projectPath: "/tmp/lavocode-project-root",
           system: "system",
           messages: [{ role: "user", content: [{ type: "text", text: "hi" }] }],
           tools: [],
         },
-        defaultConfig(),
+        config,
       )) {
         chunks.push(chunk)
       }
-      expect(directory).toBe("/tmp/lavocode-project-root")
+      expect(chunks.some((chunk) => chunk.type === "text.delta" && chunk.text === "hello from big-pickle")).toBe(true)
+      expect(
+        chunks.some((chunk) => chunk.type === "usage" && chunk.inputTokens === 3 && chunk.outputTokens === 4),
+      ).toBe(true)
+      expect(chunks.some((chunk) => chunk.type === "finish" && chunk.reason === "stop")).toBe(true)
+      expect(chunks.some((chunk) => chunk.type === "error")).toBe(false)
     } finally {
       if (previousURL === undefined) delete process.env.OPENCODE_SERVICE_URL
       else process.env.OPENCODE_SERVICE_URL = previousURL
       if (previousPassword === undefined) delete process.env.OPENCODE_SERVICE_PASSWORD
       else process.env.OPENCODE_SERVICE_PASSWORD = previousPassword
-      clearOpenCodeServiceCache()
+      clearModelCache()
       server.stop(true)
     }
   })
