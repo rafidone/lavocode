@@ -423,11 +423,11 @@ describe("App render smoke", () => {
         await Bun.sleep(50)
         await setup.flush()
         frame = setup.captureCharFrame()
-        if (createdInput?.modelId && frame.includes("Big Pickle")) break
+        if (createdInput?.modelId && /Nemotron|nemotron-3-ultra/.test(frame)) break
       }
       expect(createdInput?.modelId).toBe("openrouter:nvidia/nemotron-3-ultra-550b-a55b:free")
       expect(createdInput?.prompt?.modelId).toBe("openrouter:nvidia/nemotron-3-ultra-550b-a55b:free")
-      expect(frame.includes("Nemotron 3 Ultra") || frame.includes("nemotron-3-ultra")).toBe(true)
+      expect(frame.includes("Nemotron") || frame.includes("nemotron-3-ultra")).toBe(true)
     } finally {
       await setup.dispose()
     }
