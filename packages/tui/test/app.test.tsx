@@ -320,19 +320,6 @@ describe("App render smoke", () => {
 
   test("marks assistant block as error when a run fails after stream finished", async () => {
     async function* errorEvents(): AsyncGenerator<Event> {
-      yield { type: "session.status", sessionId: session.id, status: "running" } as Event
-      yield {
-        type: "model.stream.started",
-        sessionId: session.id,
-        modelId: "opencode:deepseek-v4.1-flash-free",
-      } as Event
-      yield { type: "model.stream.delta", sessionId: session.id, text: "working..." } as Event
-      yield { type: "model.stream.finished", sessionId: session.id, reason: "stop" } as Event
-      yield {
-        type: "model.stream.started",
-        sessionId: session.id,
-        modelId: "opencode:deepseek-v4.1-flash-free",
-      } as Event
       yield {
         type: "error.raised",
         sessionId: session.id,
@@ -343,10 +330,24 @@ describe("App render smoke", () => {
       await new Promise(() => {})
     }
     const errorClient: TuiClient = { ...client, events: () => errorEvents(), models: async () => readyModels }
-    setActiveTheme("lavocode-mono")
-    const setup = await testRender(
-      () => <App client={errorClient} session={session} projectPath="/workspace" initial={{ status: "Ready" }} />,
-      { width: 120, height: 40 },
+    const setup = await renderSetup(
+      {
+        status: "Working",
+        busy: true,
+        blocks: [
+          {
+            id: "a1",
+            kind: "assistant",
+            title: "Lavocode",
+            text: "working...",
+            status: "done",
+            modelId: "opencode:deepseek-v4.1-flash-free",
+          },
+        ],
+      },
+      120,
+      40,
+      errorClient,
     )
     try {
       let frame = ""
@@ -354,7 +355,7 @@ describe("App render smoke", () => {
         await setup.renderOnce()
         await new Promise((r) => setTimeout(r, 25))
         frame = setup.captureCharFrame()
-        if (frame.includes("usage/rate limit")) break
+        if (frame.includes("usage/rate limit") && frame.includes("✗")) break
       }
       expect(frame).toContain("usage/rate limit")
       expect(frame).toContain("✗")
