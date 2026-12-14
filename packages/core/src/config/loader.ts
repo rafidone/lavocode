@@ -89,11 +89,35 @@ async function readJson(path: string): Promise<Record<string, unknown> | undefin
   }
 }
 
-const FALLBACK_DEFAULT_MODEL = "openrouter:nvidia/nemotron-3-ultra-550b-a55b:free"
+const FALLBACK_DEFAULT_MODEL = "free:vireonix-auto"
+
+function resolveEnvString(value: unknown): string {
+  if (typeof value !== "string") return ""
+  return value.replace(/\$\{env:([A-Z0-9_]+)\}/g, (_, name: string) => process.env[name] ?? "")
+}
+
+function apiKeyConfigured(raw: Record<string, unknown>, provider: string): boolean {
+  if (resolveEnvString(process.env[`${provider.toUpperCase()}_API_KEY`]).trim()) return true
+  const providers = raw.providers
+  if (!providers || typeof providers !== "object" || Array.isArray(providers)) return false
+  const providerConfig = (providers as Record<string, unknown>)[provider]
+  if (!providerConfig || typeof providerConfig !== "object" || Array.isArray(providerConfig)) return false
+  return Boolean(resolveEnvString((providerConfig as Record<string, unknown>).apiKey).trim())
+}
 
 function normalizeLegacyConfig(raw: Record<string, unknown>): Record<string, unknown> {
   const out = { ...raw }
   if (typeof out.defaultModel === "string" && out.defaultModel.startsWith("opencode:")) {
+    out.defaultModel = FALLBACK_DEFAULT_MODEL
+  }
+  // A saved OpenRouter default is only usable with a key. When no key is
+  // configured (in the config file or the environment) fall back to the
+  // built-in keyless model so a fresh install works immediately.
+  if (
+    typeof out.defaultModel === "string" &&
+    out.defaultModel.startsWith("openrouter:") &&
+    !apiKeyConfigured(raw, "openrouter")
+  ) {
     out.defaultModel = FALLBACK_DEFAULT_MODEL
   }
   const providers = out.providers

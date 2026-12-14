@@ -338,21 +338,38 @@ describe("provider registry", () => {
     expect(await unavailableReason("lavocode/free-default", config)).toContain("unreachable")
   })
 
-  test("advertises only curated models with OpenRouter free defaults and no opencode models", async () => {
+  test("advertises curated keyless-free models first alongside OpenRouter and keyed providers", async () => {
     const models = await listModels(defaultConfig())
-    expect(models[0]?.id).toBe("openrouter:nvidia/nemotron-3-ultra-550b-a55b:free")
+    expect(models[0]?.id).toBe("free:vireonix-auto")
+    expect(models.filter((model) => model.provider === "free").map((model) => model.id)).toEqual([
+      "free:vireonix-auto",
+      "free:flm-auto",
+      "free:apiaifree",
+    ])
     expect(models.some((model) => model.provider === ("opencode" as any))).toBe(false)
     expect(models.some((model) => model.id.startsWith("opencode:"))).toBe(false)
     expect(models.some((model) => model.id === "openrouter:nvidia/nemotron-3.5-lightning:free")).toBe(true)
     expect(models.some((model) => model.id === "openrouter:google/gemma-4-31b-it:free")).toBe(true)
-    expect(models.some((model) => model.id.endsWith(":free") && model.provider === "openrouter")).toBe(true)
     expect(models.length).toBeLessThan(30)
     expect(models.some((model) => model.id === "openrouter:google/gemini-2.0-flash-001")).toBe(false)
   })
 
+  test("built-in free models are ready with no API key configured", async () => {
+    const config = defaultConfig()
+    const models = await listModels(config)
+    const free = models.filter((model) => model.provider === "free")
+    expect(free.length).toBeGreaterThanOrEqual(3)
+    expect(free.every((model) => model.status === "ready")).toBe(true)
+    expect(free.every((model) => /no api key required/i.test(model.statusMessage ?? ""))).toBe(true)
+    for (const model of free) expect(await unavailableReason(model.id, config)).toBeUndefined()
+    expect(await unavailableReason("openrouter:nvidia/nemotron-3-ultra-550b-a55b:free", config)).toContain(
+      "No API key configured",
+    )
+  })
+
   test("legacy opencode sessions/config model ids are not selectable curated models", async () => {
     const config = defaultConfig()
-    expect(config.defaultModel).toBe("openrouter:nvidia/nemotron-3-ultra-550b-a55b:free")
+    expect(config.defaultModel).toBe("free:vireonix-auto")
     expect(await unavailableReason("opencode:big-pickle", config)).toContain("Unknown provider")
   })
 
@@ -495,6 +512,43 @@ describe("provider registry", () => {
       expect(err?.message).not.toContain("opencode")
     } finally {
       server.stop(true)
+    }
+  })
+
+  test("streams a built-in keyless free model without an API key", async () => {
+    const originalFetch = globalThis.fetch
+    let authorization: string | undefined = "unset"
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url)
+      if (url.includes("vireonix.ai/v1/chat/completions")) {
+        authorization = (init?.headers as Record<string, string> | undefined)?.authorization
+        const body =
+          `data: {"choices":[{"delta":{"content":"free works"}}]}\n\n` +
+          `data: {"choices":[{"delta":{},"finish_reason":"stop"}],"usage":{"prompt_tokens":2,"completion_tokens":3}}\n\n` +
+          `data: [DONE]\n\n`
+        return new Response(body, { headers: { "content-type": "text/event-stream" } })
+      }
+      return originalFetch(input, init)
+    }) as typeof fetch
+    try {
+      const chunks: StreamChunk[] = []
+      for await (const chunk of streamModel(
+        {
+          modelId: "free:vireonix-auto",
+          system: "system",
+          messages: [{ role: "user", content: [{ type: "text", text: "hi" }] }],
+          tools: [],
+        },
+        defaultConfig(),
+      )) {
+        chunks.push(chunk)
+      }
+      expect(chunks.some((chunk) => chunk.type === "text.delta" && chunk.text === "free works")).toBe(true)
+      expect(chunks.some((chunk) => chunk.type === "finish" && chunk.reason === "stop")).toBe(true)
+      expect(chunks.some((chunk) => chunk.type === "error")).toBe(false)
+      expect(authorization).toBeUndefined()
+    } finally {
+      globalThis.fetch = originalFetch
     }
   })
 

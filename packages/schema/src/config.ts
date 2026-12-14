@@ -3,7 +3,7 @@ import { z } from "zod"
 export const PermissionDecision = z.enum(["allow", "ask", "deny"])
 export type PermissionDecision = z.infer<typeof PermissionDecision>
 
-export const ProviderId = z.enum(["lavocode", "openrouter", "gemini", "groq", "ollama", "openai", "anthropic"])
+export const ProviderId = z.enum(["free", "lavocode", "openrouter", "gemini", "groq", "ollama", "openai", "anthropic"])
 export type ProviderId = z.infer<typeof ProviderId>
 
 export const ProviderConfig = z.object({
@@ -25,7 +25,7 @@ export type PermissionConfig = z.infer<typeof PermissionConfig>
 export const Config = z.object({
   $schema: z.string().optional(),
   version: z.literal(1).default(1),
-  defaultModel: z.string().default("openrouter:nvidia/nemotron-3-ultra-550b-a55b:free"),
+  defaultModel: z.string().default("free:vireonix-auto"),
   theme: z.string().default("lavocode-mono"),
   telemetry: z.boolean().default(false),
   installId: z.string().optional(),

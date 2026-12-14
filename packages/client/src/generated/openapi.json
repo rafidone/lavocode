@@ -1259,6 +1259,7 @@
                       "provider": {
                         "type": "string",
                         "enum": [
+                          "free",
                           "lavocode",
                           "openrouter",
                           "gemini",
@@ -1493,6 +1494,7 @@
                   "provider": {
                     "type": "string",
                     "enum": [
+                      "free",
                       "lavocode",
                       "openrouter",
                       "gemini",
@@ -2350,6 +2352,7 @@
                               "provider": {
                                 "type": "string",
                                 "enum": [
+                                  "free",
                                   "lavocode",
                                   "openrouter",
                                   "gemini",

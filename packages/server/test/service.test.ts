@@ -78,7 +78,16 @@ describe("local service", () => {
       projects.push(projectPath)
       const config = defaultConfig()
       config.gatewayURL = "http://127.0.0.1:1"
-      for (const provider of ["lavocode", "anthropic", "openai", "gemini", "openrouter", "groq", "ollama"] as const) {
+      for (const provider of [
+        "free",
+        "lavocode",
+        "anthropic",
+        "openai",
+        "gemini",
+        "openrouter",
+        "groq",
+        "ollama",
+      ] as const) {
         config.providers[provider] = { enabled: false }
       }
       config.providers.openrouter = {
@@ -114,6 +123,38 @@ describe("local service", () => {
       expect(service.store.getSession(createdSession.id)?.modelId).toBe("openrouter:nvidia/nemotron-3.5-lightning:free")
     } finally {
       mock.stop(true)
+      clearModelCache()
+    }
+  }, 30_000)
+
+  test("serves built-in keyless free models with zero API keys configured", async () => {
+    clearModelCache()
+    try {
+      home = await mkdtemp(join(tmpdir(), "lavocode-service-"))
+      process.env.LAVOCODE_HOME = home
+      const projectPath = await mkdtemp(join(tmpdir(), "lavocode-project-"))
+      projects.push(projectPath)
+      const config = defaultConfig()
+      config.gatewayURL = "http://127.0.0.1:1"
+      for (const provider of ["lavocode", "anthropic", "openai", "gemini", "openrouter", "groq", "ollama"] as const) {
+        config.providers[provider] = { enabled: false }
+      }
+      service = await startService({ projectPath, config, token: "test-token", port: 0 })
+      const headers = { authorization: "Bearer test-token", "content-type": "application/json" }
+
+      const modelsResponse = await fetch(`${service.info.url}/models`, { headers })
+      const models = (await modelsResponse.json()) as Array<{
+        id: string
+        name: string
+        status?: string
+        statusMessage?: string
+      }>
+      const free = models.filter((model) => model.id.startsWith("free:"))
+      expect(free.map((model) => model.id)).toEqual(["free:vireonix-auto", "free:flm-auto", "free:apiaifree"])
+      expect(free.every((model) => model.status === "ready")).toBe(true)
+      expect(free.some((model) => /no api key required/i.test(model.statusMessage ?? ""))).toBe(true)
+      expect(free.some((model) => /no key/i.test(model.name))).toBe(true)
+    } finally {
       clearModelCache()
     }
   }, 30_000)

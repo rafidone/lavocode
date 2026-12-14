@@ -102,6 +102,7 @@ export async function* openAICompatible(ctx: ProviderContext): AsyncGenerator<St
         delta?: {
           content?: string
           reasoning_content?: string
+          reasoning?: string
           tool_calls?: Array<{
             index: number
             id?: string
@@ -133,7 +134,8 @@ export async function* openAICompatible(ctx: ProviderContext): AsyncGenerator<St
     const choice = payload.choices?.[0]
     if (!choice) continue
     if (choice.delta?.content) yield { type: "text.delta", text: choice.delta.content }
-    if (choice.delta?.reasoning_content) yield { type: "reasoning.delta", text: choice.delta.reasoning_content }
+    const reasoning = choice.delta?.reasoning_content ?? choice.delta?.reasoning
+    if (reasoning) yield { type: "reasoning.delta", text: reasoning }
     for (const call of choice.delta?.tool_calls ?? []) {
       const index = call.index
       const meta = toolMeta.get(index) ?? { id: call.id ?? `call_${index}`, name: call.function?.name ?? "tool" }

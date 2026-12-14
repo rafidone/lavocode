@@ -7,6 +7,33 @@ import type { ModelInfo } from "@lavocode/schema"
  */
 export const MODEL_CATALOG: ModelInfo[] = [
   {
+    id: "free:vireonix-auto",
+    provider: "free",
+    name: "Vireonix Auto (Free, No Key)",
+    contextWindow: 128000,
+    tools: true,
+    reasoning: false,
+    costTier: "free",
+  },
+  {
+    id: "free:flm-auto",
+    provider: "free",
+    name: "FLM Auto (Free, No Key)",
+    contextWindow: 65536,
+    tools: true,
+    reasoning: true,
+    costTier: "free",
+  },
+  {
+    id: "free:apiaifree",
+    provider: "free",
+    name: "ApiAIFree (Free, No Key)",
+    contextWindow: 32000,
+    tools: true,
+    reasoning: false,
+    costTier: "free",
+  },
+  {
     id: "openrouter:nvidia/nemotron-3-ultra-550b-a55b:free",
     provider: "openrouter",
     name: "Nemotron 3 Ultra 550B (OpenRouter Free)",

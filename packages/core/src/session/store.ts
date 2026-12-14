@@ -185,7 +185,7 @@ export class SessionStore {
   }
 
   private normalizeModelId(modelId: string | undefined): string {
-    const fallback = "openrouter:nvidia/nemotron-3-ultra-550b-a55b:free"
+    const fallback = "free:vireonix-auto"
     if (!modelId || modelId.startsWith("opencode:")) return fallback
     return modelId
   }

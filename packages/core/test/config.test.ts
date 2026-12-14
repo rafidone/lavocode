@@ -94,7 +94,7 @@ describe("config loader", () => {
     }
     try {
       const config = await loadConfig()
-      expect(config.defaultModel).toBe("openrouter:nvidia/nemotron-3-ultra-550b-a55b:free")
+      expect(config.defaultModel).toBe("free:vireonix-auto")
       expect(config.installId).toBeString()
     } finally {
       console.warn = originalWarn
@@ -124,13 +124,13 @@ describe("config loader", () => {
     }
 
     expect(config?.maxSteps).toBe(40)
-    expect(config?.defaultModel).toBe("openrouter:nvidia/nemotron-3-ultra-550b-a55b:free")
+    expect(config?.defaultModel).toBe("free:vireonix-auto")
     expect(warnings.some((warning) => warning.includes("invalid config"))).toBe(true)
     const files = await readdir(dirname(paths.config))
     expect(files.some((file) => file.startsWith("config.json.corrupt-"))).toBe(true)
   })
 
-  test("normalizes legacy opencode defaultModel/provider to OpenRouter free default", async () => {
+  test("normalizes legacy opencode defaultModel/provider to the built-in free default", async () => {
     const { loadConfig, paths } = await loadFresh()
     await writeFile(
       paths.config,
@@ -144,8 +144,74 @@ describe("config loader", () => {
     )
 
     const config = await loadConfig()
-    expect(config.defaultModel).toBe("openrouter:nvidia/nemotron-3-ultra-550b-a55b:free")
+    expect(config.defaultModel).toBe("free:vireonix-auto")
     expect((config.providers as Record<string, unknown>).opencode).toBeUndefined()
     expect(config.providers.openrouter?.enabled).toBe(false)
+  })
+
+  test("falls back to built-in free default for a saved OpenRouter default with no key", async () => {
+    const { loadConfig, paths } = await loadFresh()
+    const original = process.env.OPENROUTER_API_KEY
+    delete process.env.OPENROUTER_API_KEY
+    try {
+      await writeFile(
+        paths.config,
+        JSON.stringify({
+          defaultModel: "openrouter:nvidia/nemotron-3-ultra-550b-a55b:free",
+          installId: "install_keyless",
+          providers: { openrouter: { enabled: true } },
+        }),
+      )
+
+      const config = await loadConfig()
+      expect(config.defaultModel).toBe("free:vireonix-auto")
+    } finally {
+      if (original === undefined) delete process.env.OPENROUTER_API_KEY
+      else process.env.OPENROUTER_API_KEY = original
+    }
+  })
+
+  test("preserves a saved OpenRouter default when an API key is configured", async () => {
+    const { loadConfig, paths } = await loadFresh()
+    const original = process.env.OPENROUTER_API_KEY
+    delete process.env.OPENROUTER_API_KEY
+    try {
+      await writeFile(
+        paths.config,
+        JSON.stringify({
+          defaultModel: "openrouter:nvidia/nemotron-3-ultra-550b-a55b:free",
+          installId: "install_keyed",
+          providers: { openrouter: { enabled: true, apiKey: "sk-or-test" } },
+        }),
+      )
+
+      const config = await loadConfig()
+      expect(config.defaultModel).toBe("openrouter:nvidia/nemotron-3-ultra-550b-a55b:free")
+    } finally {
+      if (original === undefined) delete process.env.OPENROUTER_API_KEY
+      else process.env.OPENROUTER_API_KEY = original
+    }
+  })
+
+  test("preserves a saved OpenRouter default when the key comes from the environment", async () => {
+    const { loadConfig, paths } = await loadFresh()
+    const original = process.env.OPENROUTER_API_KEY
+    process.env.OPENROUTER_API_KEY = "sk-or-env-test"
+    try {
+      await writeFile(
+        paths.config,
+        JSON.stringify({
+          defaultModel: "openrouter:nvidia/nemotron-3-ultra-550b-a55b:free",
+          installId: "install_env_keyed",
+          providers: { openrouter: { enabled: true, apiKey: "${env:OPENROUTER_API_KEY}" } },
+        }),
+      )
+
+      const config = await loadConfig()
+      expect(config.defaultModel).toBe("openrouter:nvidia/nemotron-3-ultra-550b-a55b:free")
+    } finally {
+      if (original === undefined) delete process.env.OPENROUTER_API_KEY
+      else process.env.OPENROUTER_API_KEY = original
+    }
   })
 })

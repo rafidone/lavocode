@@ -46,22 +46,23 @@ irm https://lavocode.dev/install.ps1 | iex
 
 ## AI Providers & Configuration
 
-| Access                | Provider   | Config ID    | API key                    | Notes                                                                                                                                                                                                                                          |
-| --------------------- | ---------- | ------------ | -------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| BYOK / free           | OpenRouter | `openrouter` | Yes (`OPENROUTER_API_KEY`) | Default: `openrouter:nvidia/nemotron-3-ultra-550b-a55b:free` (tool-capable). Also: `nvidia/nemotron-3.5-lightning:free`, `nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free`, `google/gemma-4-31b-it:free`, `google/gemma-4-26b-a4b-it:free`. |
-| Built-in free gateway | Lavocode   | `lavocode`   | No                         | Fallback gateway model `lavocode/free-default`                                                                                                                                                                                                 |
-| BYOK                  | Gemini     | `gemini`     | Yes                        | Gemini 2.5 Pro and Flash with tool calls                                                                                                                                                                                                       |
-| BYOK                  | Groq       | `groq`       | Yes                        | Fast OpenAI-compatible inference                                                                                                                                                                                                               |
-| BYOK                  | OpenAI     | `openai`     | Yes                        | GPT-4.1, GPT-4o, and o3-mini                                                                                                                                                                                                                   |
-| BYOK                  | Anthropic  | `anthropic`  | Yes                        | Claude Sonnet 4 and Claude 3.7 Sonnet                                                                                                                                                                                                          |
-| Local                 | Ollama     | `ollama`     | No                         | Only installed, tool-capable models are listed                                                                                                                                                                                                 |
+| Access                 | Provider   | Config ID    | API key                    | Notes                                                                                                                                                                                                                              |
+| ---------------------- | ---------- | ------------ | -------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Built-in free (no key) | Free       | `free`       | No                         | Default `free:vireonix-auto`; also `free:flm-auto` and `free:apiaifree` (no API key required)                                                                                                                                      |
+| BYOK / free            | OpenRouter | `openrouter` | Yes (`OPENROUTER_API_KEY`) | `openrouter:nvidia/nemotron-3-ultra-550b-a55b:free`, `nvidia/nemotron-3.5-lightning:free`, `nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free`, `google/gemma-4-31b-it:free`, `google/gemma-4-26b-a4b-it:free`, plus paid models. |
+| Built-in free gateway  | Lavocode   | `lavocode`   | No                         | Fallback gateway model `lavocode/free-default`                                                                                                                                                                                     |
+| BYOK                   | Gemini     | `gemini`     | Yes                        | Gemini 2.5 Pro and Flash with tool calls                                                                                                                                                                                           |
+| BYOK                   | Groq       | `groq`       | Yes                        | Fast OpenAI-compatible inference                                                                                                                                                                                                   |
+| BYOK                   | OpenAI     | `openai`     | Yes                        | GPT-4.1, GPT-4o, and o3-mini                                                                                                                                                                                                       |
+| BYOK                   | Anthropic  | `anthropic`  | Yes                        | Claude Sonnet 4 and Claude 3.7 Sonnet                                                                                                                                                                                              |
+| Local                  | Ollama     | `ollama`     | No                         | Only installed, tool-capable models are listed                                                                                                                                                                                     |
 
-Connect OpenRouter from the TUI with `/connect openrouter <your-key>` (or set `OPENROUTER_API_KEY` before launch). Configuration lives at `~/.lavocode/config.json`.
+Lavocode works immediately with built-in free models and no configuration. Connect OpenRouter or another provider from the TUI with `/connect openrouter <your-key>` (or set `OPENROUTER_API_KEY` before launch). Configuration lives at `~/.lavocode/config.json`.
 
 ```json
 {
   "version": 1,
-  "defaultModel": "openrouter:nvidia/nemotron-3-ultra-550b-a55b:free",
+  "defaultModel": "free:vireonix-auto",
   "theme": "lavocode-mono",
   "providers": {
     "lavocode": { "enabled": true },

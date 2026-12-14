@@ -235,7 +235,9 @@ async function commandConnect(rest: string[]) {
   const provider = rest[0]
   const parsed = ProviderId.safeParse(provider)
   if (!parsed.success) {
-    console.error("Usage: lavocode connect <lavocode|openrouter|gemini|groq|ollama|openai|anthropic> [api-key|url]")
+    console.error(
+      "Usage: lavocode connect <free|lavocode|openrouter|gemini|groq|ollama|openai|anthropic> [api-key|url]",
+    )
     process.exitCode = 1
     return
   }

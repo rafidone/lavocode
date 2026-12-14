@@ -857,7 +857,15 @@ export function App(props: AppProps) {
     return typeof fromModel === "number" && fromModel > 0 ? fromModel : estimateTokens(contextText())
   })
   const contextPercent = createMemo(() => Math.min(100, Math.round((contextTokens() / 200000) * 100)))
-  const modelName = (id: string) => modelsCache().find((model) => model.id === id)?.name ?? id.split(":").at(-1) ?? id
+  const fallbackModelName = (id: string) => {
+    const names: Record<string, string> = {
+      "free:vireonix-auto": "Vireonix Auto (Free, No Key)",
+      "free:flm-auto": "FLM Auto (Free, No Key)",
+      "free:apiaifree": "ApiAIFree (Free, No Key)",
+    }
+    return names[id] ?? id.split(":").at(-1)?.replace(/-/g, " ") ?? id
+  }
+  const modelName = (id: string) => modelsCache().find((model) => model.id === id)?.name ?? fallbackModelName(id)
   const permissionRequest = () => {
     const current = overlay()
     return current?.kind === "permission" ? current.request : undefined
@@ -3523,7 +3531,7 @@ export function App(props: AppProps) {
   )
 }
 
-function makeDraftSession(projectPath: string, modelId = "openrouter:nvidia/nemotron-3-ultra-550b-a55b:free"): Session {
+function makeDraftSession(projectPath: string, modelId = "free:vireonix-auto"): Session {
   const now = Date.now()
   return {
     id: newId("draft"),

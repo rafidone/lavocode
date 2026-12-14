@@ -24,7 +24,7 @@ const session: Session = {
   agentId: "build",
   mode: "build",
   status: "idle",
-  modelId: "openrouter:nvidia/nemotron-3-ultra-550b-a55b:free",
+  modelId: "free:vireonix-auto",
   createdAt: 1,
   updatedAt: 1,
 }
@@ -48,23 +48,23 @@ const secondSession: Session = {
 
 const readyModels: ModelInfo[] = [
   {
+    id: "free:vireonix-auto",
+    provider: "free",
+    name: "Vireonix Auto (Free, No Key)",
+    contextWindow: 128000,
+    tools: true,
+    reasoning: false,
+    costTier: "free",
+    status: "ready",
+    statusMessage: "Built-in free model (no API key required)",
+  },
+  {
     id: "openrouter:nvidia/nemotron-3-ultra-550b-a55b:free",
     provider: "openrouter",
     name: "Nemotron 3 Ultra 550B (OpenRouter Free)",
     contextWindow: 1000000,
     tools: true,
     reasoning: true,
-    costTier: "free",
-    status: "ready",
-    statusMessage: "OpenRouter API key configured",
-  },
-  {
-    id: "openrouter:nvidia/nemotron-3.5-lightning:free",
-    provider: "openrouter",
-    name: "Nemotron 3.5 Lightning (OpenRouter Free)",
-    contextWindow: 1000000,
-    tools: true,
-    reasoning: false,
     costTier: "free",
     status: "ready",
     statusMessage: "OpenRouter API key configured",
@@ -347,6 +347,20 @@ describe("App render smoke", () => {
     expect(frame).toContain("429")
     expect(frame).toContain("✗")
     expect(frame).not.toMatch(/✓\s*Build · Nemotron 3\.5 Lightning \(OpenRouter Free\)/)
+  })
+
+  test("renders a clear built-in free model display name instead of just provider prefix", async () => {
+    const clientWithModels: TuiClient = { ...client, models: async () => readyModels }
+    const setup = await renderSetup({ status: "Ready", modelId: "free:vireonix-auto" }, 140, 36, clientWithModels)
+    try {
+      await setup.flush()
+      const frame = setup.captureCharFrame()
+      expect(frame).toContain("Build")
+      expect(frame).toContain("Vireonix Auto (Free, No Key)")
+      expect(frame).not.toMatch(/Build · free(?![a-z])/)
+    } finally {
+      await setup.dispose()
+    }
   })
 
   test("shows busy status without a ticking elapsed timer", async () => {

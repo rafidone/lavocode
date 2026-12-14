@@ -67,9 +67,18 @@ function unconfiguredReadiness(provider: ProviderId): Readiness {
   }
 }
 
+const FREE_ENDPOINTS: Record<string, { baseURL: string; model: string }> = {
+  "vireonix-auto": { baseURL: "https://vireonix.ai/v1", model: "auto" },
+  "flm-auto": { baseURL: "https://flm.stonech.at/v1", model: "auto" },
+  apiaifree: { baseURL: "https://api.apiaifree.com/v1", model: "free-ai" },
+}
+
 async function readinessFor(provider: ProviderId, config: Config): Promise<Readiness> {
   if (config.providers[provider]?.enabled === false) {
     return { status: "unavailable", message: `Provider ${provider} is disabled in configuration.` }
+  }
+  if (provider === "free") {
+    return { status: "ready", message: "Built-in free model (no API key required)" }
   }
   if (provider === "lavocode") {
     const gateway = config.gatewayURL.replace(/\/$/, "")
@@ -254,6 +263,16 @@ const providers: Record<ProviderId, Provider> = {
     },
   },
   lavocode: openAICompatibleProvider("lavocode", (config) => `${config.gatewayURL}/v1`),
+  free: {
+    id: "free",
+    async listModels(config) {
+      return curatedModelsFor("free", config)
+    },
+    stream(model, input, config, signal) {
+      const entry = FREE_ENDPOINTS[model] ?? FREE_ENDPOINTS["vireonix-auto"]!
+      return openAICompatible(contextFor("free", entry.model, input, config, entry.baseURL, undefined, signal))
+    },
+  },
 }
 
 function ollamaBaseURL(config: Config): string {
@@ -380,6 +399,9 @@ async function probeConnection(input: ConnectionInput, candidate: Config): Promi
         ? { ok: true, message: "Lavocode gateway reachable" }
         : { ok: false, message: `Lavocode gateway returned HTTP ${response.status}. Check the URL and try again.` }
     }
+    if (input.provider === "free") {
+      return { ok: true, message: "Built-in free models are ready (no API key required)." }
+    }
     if (input.provider === "ollama") {
       const response = await fetch(`${base || ollamaBaseURL(candidate)}/api/tags`, {
         signal: AbortSignal.timeout(CONNECTION_TIMEOUT_MS),
@@ -452,6 +474,9 @@ function streamErrorMessage(provider: ProviderId, config: Config, message: strin
   }
   if (provider === "ollama") {
     return `Ollama is unreachable at ${ollamaBaseURL(config)}. Start Ollama or run /connect ollama <base-url>.`
+  }
+  if (provider === "free") {
+    return `Built-in free model is temporarily unavailable. Try /models to switch to another free model, or /connect openrouter <api-key> for OpenRouter models. ${message}`
   }
   return `${provider} is unreachable. Check the API key or base URL with /connect ${provider}. ${message}`
 }
