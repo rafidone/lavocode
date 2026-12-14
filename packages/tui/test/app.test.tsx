@@ -15,7 +15,7 @@ import type {
   ClipboardService,
   ClipboardWriteResult,
 } from "../src/clipboard.js"
-import { themeNames, defaultThemeName } from "@lavocode/theme"
+import { ACTIVE_FRAMES, ACTIVE_FRAME_MS, themeNames, defaultThemeName } from "@lavocode/theme"
 
 const session: Session = {
   id: "session-smoke",
@@ -247,6 +247,10 @@ function columnOf(frame: string, needle: string, row = 0): number {
   return column
 }
 
+function activeGlyphs(frame: string): string[] {
+  return Array.from(frame).filter((char) => ACTIVE_FRAMES.includes(char))
+}
+
 describe("App render smoke", () => {
   test("renders welcome, running, tool, permission, mention, and error states without orphan text", async () => {
     const states: Array<{ name: string; initial: AppInitialState; expected: string[] }> = [
@@ -390,6 +394,77 @@ describe("App render smoke", () => {
     expect(frame).toContain("Thinking")
     expect(frame).toContain("esc")
     expect(frame).not.toMatch(/\b\d{2}:\d{2}\b/)
+  })
+
+  test("advances a single-width Braille spinner while work is active", async () => {
+    const setup = await renderSetup({ status: "Thinking", busy: true }, 100, 30)
+    try {
+      const first = activeGlyphs(setup.captureCharFrame())
+      expect(first.length).toBeGreaterThan(0)
+
+      let second = first
+      const deadline = Date.now() + ACTIVE_FRAME_MS * 8
+      while (Date.now() < deadline && second.every((glyph, index) => glyph === first[index])) {
+        await new Promise((resolve) => setTimeout(resolve, 20))
+        await setup.flush()
+        second = activeGlyphs(setup.captureCharFrame())
+      }
+      expect(second.length).toBeGreaterThan(0)
+      expect(second).not.toEqual(first)
+    } finally {
+      await setup.dispose()
+    }
+  }, 30_000)
+
+  test("shows active motion without synthetic thinking-step rows or key labels", async () => {
+    const frame = await renderState({ status: "Thinking", busy: true }, 100, 30)
+    expect(activeGlyphs(frame).length).toBeGreaterThan(0)
+    expect(frame).not.toMatch(/Thinking step|Thought step|\bstep \d+/i)
+    expect(frame).not.toContain("No Key")
+  })
+
+  test("stops the spinner on completion and failure while keeping status marks", async () => {
+    const streaming = {
+      id: "assistant-motion",
+      kind: "assistant" as const,
+      title: "Lavocode",
+      text: "done",
+      status: "streaming" as const,
+      startedAt: 1,
+    }
+    const active = await renderState({ status: "Thinking", busy: true, blocks: [streaming] }, 100, 30)
+    expect(activeGlyphs(active).length).toBeGreaterThan(0)
+
+    const done = await renderState({ status: "Ready", blocks: [{ ...streaming, status: "done" as const }] }, 100, 30)
+    expect(done).toContain("✓")
+    expect(activeGlyphs(done)).toHaveLength(0)
+
+    const failed = await renderState({ status: "Error", blocks: [{ ...streaming, status: "error" as const }] }, 100, 30)
+    expect(failed).toContain("✗")
+    expect(activeGlyphs(failed)).toHaveLength(0)
+  })
+
+  test("animates running tool rows compactly and settles to static marks", async () => {
+    const tool = {
+      id: "tool-motion",
+      kind: "tool" as const,
+      title: "Write",
+      text: JSON.stringify({ path: "src/app.tsx" }),
+      status: "running" as const,
+      callId: "call-motion",
+    }
+    const running = await renderState({ status: "Working", busy: true, blocks: [tool] }, 100, 30)
+    expect(running).toContain("Write")
+    expect(running).toContain("src/app.tsx")
+    expect(activeGlyphs(running).length).toBeGreaterThan(0)
+
+    const done = await renderState({ status: "Ready", blocks: [{ ...tool, status: "done" as const }] }, 100, 30)
+    expect(done).toContain("✓")
+    expect(activeGlyphs(done)).toHaveLength(0)
+
+    const failed = await renderState({ status: "Error", blocks: [{ ...tool, status: "error" as const }] }, 100, 30)
+    expect(failed).toContain("✗")
+    expect(activeGlyphs(failed)).toHaveLength(0)
   })
 
   test("keeps the welcome screen centered and free of session-strip clutter", async () => {

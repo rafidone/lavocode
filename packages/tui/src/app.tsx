@@ -28,7 +28,8 @@ import {
   type ToolCall,
 } from "@lavocode/schema"
 import { LavocodeClient } from "@lavocode/client"
-import { getTheme, themeNames, defaultThemeName, type Theme } from "@lavocode/theme"
+import { activeFrame, defaultThemeName, getTheme, themeNames, toolFrame, type Theme } from "@lavocode/theme"
+import { createFrameClock } from "./animation.js"
 import {
   createTuiClipboard,
   normalizeClipboardText,
@@ -196,6 +197,10 @@ function statusMark(status: BlockStatus | undefined): string {
   if (status === "running" || status === "streaming") return "•"
   if (status === "error") return "✗"
   return "✓"
+}
+
+function runMark(status: BlockStatus | undefined, animated: string): string {
+  return status === "running" || status === "streaming" ? animated : statusMark(status)
 }
 
 function labelMode(mode: Mode): string {
@@ -783,6 +788,16 @@ export function App(props: AppProps) {
   const [agentId, setAgentId] = createSignal(props.initial?.agentId ?? props.session.agentId)
   const [modelId, setModelId] = createSignal(props.initial?.modelId ?? props.session.modelId)
   const [busy, setBusy] = createSignal(props.initial?.busy ?? false)
+  const [interrupting, setInterrupting] = createSignal(false)
+  const [frameTick, setFrameTick] = createSignal(0)
+  const frameClock = createFrameClock((tick) => setFrameTick(tick))
+  const activeGlyph = () => activeFrame(frameTick())
+  const toolGlyph = () => toolFrame(frameTick())
+  createEffect(() => {
+    if (busy() && !interrupting()) frameClock.start()
+    else frameClock.stop()
+  })
+  onCleanup(() => frameClock.stop())
   const [overlay, setOverlay] = createSignal<Overlay | undefined>(props.initial?.overlay)
   const [options, setOptions] = createSignal<Option[]>(props.initial?.options ?? [])
   const [overlayQuery, setOverlayQuery] = createSignal("")
@@ -1448,6 +1463,7 @@ export function App(props: AppProps) {
       currentReasoningId = undefined
     }
     finishPhase()
+    setInterrupting(false)
     setBusy(false)
     setStatus(finalStatus === "error" ? "Error" : finalStatus === "interrupted" ? "Interrupted" : "Ready")
     focusPrompt()
@@ -1472,6 +1488,7 @@ export function App(props: AppProps) {
     setModelId(next.modelId)
     setBlocks(nextBlocks)
     setStatus("Ready")
+    setInterrupting(false)
     setBusy(false)
     setPromptText("")
     clearPromptPastedParts()
@@ -2182,6 +2199,7 @@ export function App(props: AppProps) {
       modelId: modelId(),
       agentId: agentId(),
     })
+    setInterrupting(false)
     setBusy(true)
     setStatus("Working")
     try {
@@ -2230,10 +2248,12 @@ export function App(props: AppProps) {
   const interrupt = async () => {
     if (!busy()) return
     if (isDraft()) return
+    setInterrupting(true)
     setStatus("Interrupting")
     try {
       await props.client.interrupt(sessionId())
     } catch (error) {
+      setInterrupting(false)
       systemBlock(`Interrupt failed: ${error instanceof Error ? error.message : String(error)}`, "error")
     }
   }
@@ -2387,6 +2407,7 @@ export function App(props: AppProps) {
         return
       case "session.status":
         if (event.status === "running") {
+          setInterrupting(false)
           setBusy(true)
           setStatus("Working")
         } else {
@@ -2995,7 +3016,7 @@ export function App(props: AppProps) {
       return (
         <box flexDirection="column" gap={0} paddingLeft={4}>
           <box flexDirection="row" gap={1} alignItems="center">
-            <text fg={blockColor(block)}>{statusMark(block.status)}</text>
+            <text fg={blockColor(block)}>{runMark(block.status, toolGlyph())}</text>
             <text fg={theme.text} attributes={TextAttributes.BOLD}>
               {block.title ?? "tool"}
             </text>
@@ -3016,7 +3037,7 @@ export function App(props: AppProps) {
       return (
         <box flexDirection="column" gap={0} paddingLeft={4}>
           <box flexDirection="row" gap={1}>
-            <text fg={color}>{statusMark(block.status)}</text>
+            <text fg={color}>{runMark(block.status, toolGlyph())}</text>
             <text fg={color}>{phaseTitle(block)}</text>
             <For each={one(block.step)}>{(step) => <text fg={theme.textFaint}>{`step ${step}`}</text>}</For>
             <For each={one(preview())}>{(value) => <text fg={theme.textFaint}>{value}</text>}</For>
@@ -3050,7 +3071,7 @@ export function App(props: AppProps) {
         </box>
         <RichText text={block.text} color={theme.text} />
         <box flexDirection="row" gap={1} alignItems="center">
-          <text fg={blockColor(block)}>{statusMark(block.status)}</text>
+          <text fg={blockColor(block)}>{runMark(block.status, activeGlyph())}</text>
           <text fg={theme.textMuted}>{meta()}</text>
         </box>
       </box>
@@ -3115,7 +3136,7 @@ export function App(props: AppProps) {
                   <For each={one(busy() && blocks().length === 0 ? true : undefined)}>
                     {() => (
                       <box flexDirection="row" gap={1}>
-                        <text fg={theme.accent}>•</text>
+                        <text fg={theme.accent}>{activeGlyph()}</text>
                         <text fg={theme.textMuted}>Working</text>
                         <text fg={theme.textMuted}>esc</text>
                         <text fg={theme.textFaint}>( interrupt)</text>
@@ -3156,7 +3177,7 @@ export function App(props: AppProps) {
                           <For each={toolTrail()}>
                             {(tool) => (
                               <text fg={tool.status === "error" ? theme.error : phaseColor(tool.phase ?? "explore")}>
-                                {`${statusMark(tool.status)} ${tool.title ?? "tool"}`}
+                                {`${runMark(tool.status, toolGlyph())} ${tool.title ?? "tool"}`}
                               </text>
                             )}
                           </For>
@@ -3173,7 +3194,9 @@ export function App(props: AppProps) {
             </box>
 
             <box height={1} flexDirection="row" alignItems="center" gap={1} paddingLeft={2}>
-              <For each={one(busy() ? true : undefined)}>{() => <text fg={theme.workingDot}>●</text>}</For>
+              <For each={one(busy() ? true : undefined)}>
+                {() => <text fg={theme.workingDot}>{activeGlyph()}</text>}
+              </For>
               <text fg={status() === "Ready" ? theme.textMuted : theme.accent}>{footerText()}</text>
               <For each={one(busy() ? true : undefined)}>
                 {() => (

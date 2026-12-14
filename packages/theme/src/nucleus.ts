@@ -1,35 +1,33 @@
-const CELLS = ["●", "•", "·", "·", "·"] as const
-const POSITIONS = [0, 1, 2, 3, 4, 3, 2, 1] as const
+/**
+ * Motion tokens for active work in the TUI.
+ *
+ * Each frame is a single-width Braille glyph, so a row never reflows while it
+ * spins. The sequence rotates steadily around a circle instead of ping-ponging
+ * through dot densities, which keeps motion smooth at small terminal sizes.
+ * All indicators share one tick; tool rows read a slower phase of the same
+ * sweep so they feel alive without competing with the primary spinner.
+ */
+const SWEEP = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"] as const
 
-export const NUCLEUS_FRAMES: readonly string[] = POSITIONS.map((position) =>
-  CELLS.map((cell, index) => (index === position ? "●" : index === position + 1 ? "•" : "·")).join(" "),
-)
+export const ACTIVE_FRAMES: readonly string[] = SWEEP
 
-export function nucleusFrame(tick: number): string {
-  return NUCLEUS_FRAMES[((tick % NUCLEUS_FRAMES.length) + NUCLEUS_FRAMES.length) % NUCLEUS_FRAMES.length]!
+/** 80ms per frame gives a calm 800ms revolution that never flickers. */
+export const ACTIVE_FRAME_MS = 80
+
+const TOOL_PHASES = [0, 2, 4, 6, 8] as const
+export const TOOL_FRAMES: readonly string[] = TOOL_PHASES.map((index) => SWEEP[index]!)
+
+export function frameAt(frames: readonly string[], tick: number): string {
+  const length = frames.length
+  return frames[((tick % length) + length) % length]!
 }
 
-// A restrained five-cell track with one bright dot and a soft trailing dot.
-// The glyphs carry the motion; color is applied by the renderer so the working
-// indicator can stay strictly #ffffff.
-const WORKING_POSITIONS = [0, 1, 2, 3, 4, 4, 3, 2, 1] as const
-const WORKING_CELLS = [0, 1, 2, 3, 4] as const
-
-export const WORKING_FRAMES: readonly string[] = WORKING_POSITIONS.map((position) =>
-  WORKING_CELLS.map((index) => {
-    if (index === position) return "●"
-    if (index === position + 1) return "•"
-    return "·"
-  }).join(" "),
-)
-
-export function workingDots(tick: number): string {
-  return WORKING_FRAMES[((tick % WORKING_FRAMES.length) + WORKING_FRAMES.length) % WORKING_FRAMES.length]!
+export function activeFrame(tick: number): string {
+  return frameAt(ACTIVE_FRAMES, tick)
 }
 
-export function formatElapsed(ms: number): string {
-  const total = Math.max(0, Math.floor(ms / 1000))
-  const minutes = Math.floor(total / 60)
-  const seconds = total % 60
-  return `${String(minutes).padStart(2, "0")}:${String(seconds).padStart(2, "0")}`
+export function toolFrame(tick: number): string {
+  // Two ticks per tool frame keeps compact rows subtle while sharing the same
+  // 800ms revolution as the primary indicator.
+  return frameAt(TOOL_FRAMES, Math.floor(tick / 2))
 }

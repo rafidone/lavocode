@@ -39,7 +39,7 @@ irm https://lavocode.dev/install.ps1 | iex
 
 ## Key Capabilities
 
-- Muted monochrome terminal interface with a five-cell Ping-Pong Nucleus (`● • · · ·`), elapsed timer, live status, and a tool trail for every model action.
+- Muted monochrome terminal interface with a smooth single-width Braille activity spinner, live status, and a tool trail for every model action. No ticking elapsed timer or synthetic step spam.
 - `build` mode by default for full-access coding, `plan` mode for read-only exploration with `Tab`, and `@general <task>` for the multistep research subagent.
 - Built-in tools: `Read`, `Edit`, `Write`, `Grep`, `Glob`, `Bash`, and `Task`, gated by `Allow once`, `Always allow for session`, and `Deny`.
 - `@filename` mentions attach project files to the prompt, and `AGENTS.md` files are discovered from the project root and nested directories.

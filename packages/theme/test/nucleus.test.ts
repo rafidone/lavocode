@@ -1,35 +1,36 @@
 import { describe, expect, test } from "bun:test"
-import { formatElapsed, NUCLEUS_FRAMES, nucleusFrame, theme, WORKING_FRAMES, workingDots } from "../src/index.js"
+import { ACTIVE_FRAMES, ACTIVE_FRAME_MS, activeFrame, frameAt, theme, TOOL_FRAMES, toolFrame } from "../src/index.js"
 
-describe("ping-pong nucleus", () => {
-  test("has five cells and eight frames", () => {
-    expect(NUCLEUS_FRAMES).toHaveLength(8)
-    for (const frame of NUCLEUS_FRAMES) expect(frame.split(" ")).toHaveLength(5)
-  })
-
-  test("bounces left to right and back", () => {
-    expect(NUCLEUS_FRAMES[0]!).toBe("● • · · ·")
-    expect(NUCLEUS_FRAMES[4]!).toBe("· · · · ●")
-    expect(NUCLEUS_FRAMES[5]!).toBe("· · · ● •")
-    expect(nucleusFrame(8)).toBe(NUCLEUS_FRAMES[0]!)
-    expect(nucleusFrame(-1)).toBe(NUCLEUS_FRAMES[7]!)
-  })
-
-  test("working dots use a smooth nine-frame track with a pure-white token", () => {
-    expect(theme.workingDot).toBe("#ffffff")
-    expect(WORKING_FRAMES).toHaveLength(9)
-    for (const frame of WORKING_FRAMES) {
-      expect(frame.split(" ")).toHaveLength(5)
-      expect(frame).toMatch(/^[●•· ]+$/)
+describe("active motion tokens", () => {
+  test("uses a smooth single-width Braille sweep with no elapsed clock", () => {
+    expect(ACTIVE_FRAME_MS).toBe(80)
+    expect(ACTIVE_FRAMES).toHaveLength(10)
+    expect(new Set(ACTIVE_FRAMES).size).toBe(10)
+    for (const frame of ACTIVE_FRAMES) {
+      expect(frame).toMatch(/^[\u2800-\u28ff]$/)
+      expect(frame).not.toMatch(/\d/)
     }
-    expect(workingDots(0)).toBe("● • · · ·")
-    expect(workingDots(4)).toBe("· · · · ●")
-    expect(workingDots(9)).toBe(WORKING_FRAMES[0]!)
-    expect(workingDots(-1)).toBe(WORKING_FRAMES[8]!)
   })
 
-  test("formats elapsed time", () => {
-    expect(formatElapsed(0)).toBe("00:00")
-    expect(formatElapsed(65_000)).toBe("01:05")
+  test("advances frames evenly and wraps in both directions", () => {
+    expect(activeFrame(0)).toBe(ACTIVE_FRAMES[0])
+    expect(activeFrame(1)).toBe(ACTIVE_FRAMES[1])
+    expect(activeFrame(9)).toBe(ACTIVE_FRAMES[9])
+    expect(activeFrame(10)).toBe(ACTIVE_FRAMES[0])
+    expect(activeFrame(-1)).toBe(ACTIVE_FRAMES[9])
+    expect(frameAt(ACTIVE_FRAMES, 20)).toBe(ACTIVE_FRAMES[0])
+  })
+
+  test("keeps compact tool rows on a slower phase of the same sweep", () => {
+    expect(theme.workingDot).toBe("#ffffff")
+    expect(TOOL_FRAMES).toHaveLength(5)
+    expect(new Set(TOOL_FRAMES).size).toBe(5)
+    for (const frame of TOOL_FRAMES) expect(ACTIVE_FRAMES).toContain(frame)
+    expect(toolFrame(0)).toBe(ACTIVE_FRAMES[0])
+    expect(toolFrame(1)).toBe(ACTIVE_FRAMES[0])
+    expect(toolFrame(2)).toBe(ACTIVE_FRAMES[2])
+    expect(toolFrame(8)).toBe(ACTIVE_FRAMES[8])
+    expect(toolFrame(10)).toBe(TOOL_FRAMES[0])
+    expect(toolFrame(-1)).toBe(TOOL_FRAMES[4])
   })
 })
