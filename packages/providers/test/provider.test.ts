@@ -341,11 +341,10 @@ describe("provider registry", () => {
   test("advertises curated keyless-free models first alongside OpenRouter and keyed providers", async () => {
     const models = await listModels(defaultConfig())
     expect(models[0]?.id).toBe("free:vireonix-auto")
-    expect(models.filter((model) => model.provider === "free").map((model) => model.id)).toEqual([
-      "free:vireonix-auto",
-      "free:flm-auto",
-      "free:apiaifree",
-    ])
+    const free = models.filter((model) => model.provider === "free")
+    expect(free.map((model) => model.id)).toEqual(["free:vireonix-auto", "free:flm-auto", "free:apiaifree"])
+    expect(free.map((model) => model.name)).toEqual(["Vireonix Auto (Free)", "FLM Auto (Free)", "Apiaifree (Free)"])
+    expect(free.every((model) => !/no key/i.test(model.name))).toBe(true)
     expect(models.some((model) => model.provider === ("opencode" as any))).toBe(false)
     expect(models.some((model) => model.id.startsWith("opencode:"))).toBe(false)
     expect(models.some((model) => model.id === "openrouter:nvidia/nemotron-3.5-lightning:free")).toBe(true)
@@ -547,6 +546,122 @@ describe("provider registry", () => {
       expect(chunks.some((chunk) => chunk.type === "finish" && chunk.reason === "stop")).toBe(true)
       expect(chunks.some((chunk) => chunk.type === "error")).toBe(false)
       expect(authorization).toBeUndefined()
+    } finally {
+      globalThis.fetch = originalFetch
+    }
+  })
+
+  test("retries transient free endpoint failures before succeeding", async () => {
+    const originalFetch = globalThis.fetch
+    let calls = 0
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url)
+      if (url.includes("vireonix.ai/v1/chat/completions")) {
+        calls++
+        if (calls === 1) return new Response("temporary", { status: 503 })
+        const body =
+          `data: {"choices":[{"delta":{"content":"recovered"}}]}\n\n` +
+          `data: {"choices":[{"delta":{},"finish_reason":"stop"}]}\n\n` +
+          `data: [DONE]\n\n`
+        return new Response(body, { headers: { "content-type": "text/event-stream" } })
+      }
+      return originalFetch(input, init)
+    }) as typeof fetch
+    try {
+      const chunks: StreamChunk[] = []
+      for await (const chunk of streamModel(
+        {
+          modelId: "free:vireonix-auto",
+          system: "system",
+          messages: [{ role: "user", content: [{ type: "text", text: "hi" }] }],
+          tools: [],
+        },
+        defaultConfig(),
+      )) {
+        chunks.push(chunk)
+      }
+      expect(calls).toBe(2)
+      expect(chunks.some((chunk) => chunk.type === "text.delta" && chunk.text === "recovered")).toBe(true)
+      expect(chunks.some((chunk) => chunk.type === "error")).toBe(false)
+    } finally {
+      globalThis.fetch = originalFetch
+    }
+  })
+
+  test("waits for a late tool name and keeps split arguments intact", async () => {
+    const originalFetch = globalThis.fetch
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url)
+      if (url.includes("vireonix.ai/v1/chat/completions")) {
+        const body =
+          `data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"late_1","function":{"arguments":"{\\"path\\":"}}]}}]}\n\n` +
+          `data: {"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"name":"read","arguments":"\\"a.txt\\"}"}}]}}]}\n\n` +
+          `data: {"choices":[{"delta":{},"finish_reason":"tool_calls"}]}\n\n` +
+          `data: [DONE]\n\n`
+        return new Response(body, { headers: { "content-type": "text/event-stream" } })
+      }
+      return originalFetch(input, init)
+    }) as typeof fetch
+    try {
+      const chunks: StreamChunk[] = []
+      for await (const chunk of streamModel(
+        {
+          modelId: "free:vireonix-auto",
+          system: "system",
+          messages: [{ role: "user", content: [{ type: "text", text: "read a.txt" }] }],
+          tools: [],
+        },
+        defaultConfig(),
+      )) {
+        chunks.push(chunk)
+      }
+      const starts = chunks.filter((chunk) => chunk.type === "tool_call.start")
+      const ends = chunks.filter((chunk) => chunk.type === "tool_call.end")
+      const args = chunks
+        .filter((chunk) => chunk.type === "tool_call.delta")
+        .map((chunk) => (chunk.type === "tool_call.delta" ? chunk.argsDelta : ""))
+        .join("")
+      expect(starts).toEqual([{ type: "tool_call.start", id: "late_1", name: "read" }])
+      expect(ends).toEqual([{ type: "tool_call.end", id: "late_1" }])
+      expect(args).toBe('{"path":"a.txt"}')
+    } finally {
+      globalThis.fetch = originalFetch
+    }
+  })
+
+  test("keeps tool calls correlated when providers omit the index", async () => {
+    const originalFetch = globalThis.fetch
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url)
+      if (url.includes("vireonix.ai/v1/chat/completions")) {
+        const body =
+          `data: {"choices":[{"delta":{"tool_calls":[{"id":"no_index","function":{"name":"read","arguments":"{\\"path\\":"}}]}}]}\n\n` +
+          `data: {"choices":[{"delta":{"tool_calls":[{"id":"no_index","function":{"arguments":"\\"a.txt\\"}"}}]}}]}\n\n` +
+          `data: {"choices":[{"delta":{},"finish_reason":"tool_calls"}]}\n\n` +
+          `data: [DONE]\n\n`
+        return new Response(body, { headers: { "content-type": "text/event-stream" } })
+      }
+      return originalFetch(input, init)
+    }) as typeof fetch
+    try {
+      const chunks: StreamChunk[] = []
+      for await (const chunk of streamModel(
+        {
+          modelId: "free:vireonix-auto",
+          system: "system",
+          messages: [{ role: "user", content: [{ type: "text", text: "read a.txt" }] }],
+          tools: [],
+        },
+        defaultConfig(),
+      )) {
+        chunks.push(chunk)
+      }
+      const args = chunks
+        .filter((chunk) => chunk.type === "tool_call.delta")
+        .map((chunk) => (chunk.type === "tool_call.delta" ? chunk.argsDelta : ""))
+        .join("")
+      expect(chunks.filter((chunk) => chunk.type === "tool_call.start")).toHaveLength(1)
+      expect(args).toBe('{"path":"a.txt"}')
     } finally {
       globalThis.fetch = originalFetch
     }

@@ -4,6 +4,7 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { defaultConfig, type Event } from "@lavocode/schema"
 import { admitPrompt, EventBus, PermissionBroker, SessionStore } from "@lavocode/core"
+import { executionGuidance } from "../src/agents.js"
 import { SessionRunner } from "../src/runner.js"
 
 const dirs: string[] = []
@@ -116,6 +117,97 @@ describe("SessionRunner", () => {
     })
     expect(store.pending(session.id)).toEqual([])
   })
+
+  test("gives free models explicit tool-use and structured-summary guidance", () => {
+    const free = executionGuidance("free:vireonix-auto")
+    for (const token of ["Write", "Edit", "Bash", "Read", "Glob", "Grep", "placeholders", "build", "test"]) {
+      expect(free.toLowerCase()).toContain(token.toLowerCase())
+    }
+    for (const heading of ["Created", "Changed", "Verified", "Remaining"]) expect(free).toContain(heading)
+
+    const keyed = executionGuidance("openrouter:nvidia/nemotron-3-ultra-550b-a55b:free")
+    expect(keyed).toContain("structured final summary")
+    expect(keyed).not.toContain("Created, Changed, Verified, Remaining")
+  })
+
+  test("runs a tool and applies free-model guidance end to end", async () => {
+    const project = await mkdtemp(join(tmpdir(), "lavocode-free-runner-project-"))
+    const home = await mkdtemp(join(tmpdir(), "lavocode-free-runner-home-"))
+    dirs.push(project, home)
+    await writeFile(join(project, "note.txt"), "seeded\n")
+
+    const originalFetch = globalThis.fetch
+    let systemPrompt = ""
+    let chatRequests = 0
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url)
+      if (url.includes("vireonix.ai/v1/chat/completions")) {
+        const body = JSON.parse(String(init?.body)) as { messages?: Array<{ role?: string; content?: unknown }> }
+        const system = body.messages?.find((message) => message.role === "system")?.content
+        if (typeof system === "string") systemPrompt = system
+        chatRequests++
+        if (chatRequests === 1) {
+          return new Response(
+            sse({
+              choices: [
+                {
+                  delta: {
+                    tool_calls: [
+                      {
+                        index: 0,
+                        id: "call_free",
+                        function: { name: "read", arguments: JSON.stringify({ path: "note.txt" }) },
+                      },
+                    ],
+                  },
+                },
+              ],
+            }) +
+              sse({ choices: [{ delta: {}, finish_reason: "tool_calls" }] }) +
+              "data: [DONE]\n\n",
+            { headers: { "content-type": "text/event-stream" } },
+          )
+        }
+        return new Response(
+          sse({ choices: [{ delta: { content: "Created note.txt" } }] }) +
+            sse({ choices: [{ delta: {}, finish_reason: "stop" }] }) +
+            "data: [DONE]\n\n",
+          { headers: { "content-type": "text/event-stream" } },
+        )
+      }
+      return originalFetch(input, init)
+    }) as typeof fetch
+
+    try {
+      const config = defaultConfig()
+      const bus = new EventBus()
+      const store = new SessionStore(join(home, "free.db"), (event) => bus.publish(event))
+      stores.push(store)
+      const session = store.createSession(project, { modelId: "free:vireonix-auto" })
+      const events: Event[] = []
+      const unsubscribe = bus.subscribe((event) => events.push(event))
+      const permissions = new PermissionBroker(config, store, bus)
+      const runner = new SessionRunner(config, store, bus, permissions)
+
+      await runner.run(session.id, { text: "read note.txt" })
+      unsubscribe()
+
+      expect(systemPrompt).toContain("Created")
+      expect(systemPrompt).toContain("Remaining")
+      expect(systemPrompt).toContain("Bash")
+      expect(systemPrompt).toContain("Never leave placeholders")
+      expect(events).toContainEqual({
+        type: "tool.call.finished",
+        sessionId: session.id,
+        callId: "call_free",
+        ok: true,
+        output: expect.stringContaining("seeded"),
+      })
+      expect(store.detail(session.id)?.parts.some((part) => part.text.includes("Created note.txt"))).toBe(true)
+    } finally {
+      globalThis.fetch = originalFetch
+    }
+  }, 30_000)
 
   test("reports an actionable error when the Lavocode gateway is unreachable", async () => {
     const project = await mkdtemp(join(tmpdir(), "lavocode-runner-project-"))

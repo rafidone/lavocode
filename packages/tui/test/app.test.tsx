@@ -50,7 +50,7 @@ const readyModels: ModelInfo[] = [
   {
     id: "free:vireonix-auto",
     provider: "free",
-    name: "Vireonix Auto (Free, No Key)",
+    name: "Vireonix Auto (Free)",
     contextWindow: 128000,
     tools: true,
     reasoning: false,
@@ -356,11 +356,33 @@ describe("App render smoke", () => {
       await setup.flush()
       const frame = setup.captureCharFrame()
       expect(frame).toContain("Build")
-      expect(frame).toContain("Vireonix Auto (Free, No Key)")
+      expect(frame).toContain("Vireonix Auto (Free)")
       expect(frame).not.toMatch(/Build · free(?![a-z])/)
+      expect(frame).not.toContain("No Key")
     } finally {
       await setup.dispose()
     }
+  })
+
+  test("renders clean fallback names for every built-in free model before /models loads", async () => {
+    const names = [
+      ["free:vireonix-auto", "Vireonix Auto (Free)"],
+      ["free:flm-auto", "FLM Auto (Free)"],
+      ["free:apiaifree", "Apiaifree (Free)"],
+    ] as const
+    for (const [modelId, expected] of names) {
+      const frame = await renderState({ status: "Ready", modelId }, 140, 36)
+      expect(frame).toContain(expected)
+      expect(frame).not.toContain("No Key")
+      expect(frame).not.toContain("Build · free")
+    }
+    const keyed = await renderState(
+      { status: "Ready", modelId: "openrouter:nvidia/nemotron-3-ultra-550b-a55b:free" },
+      140,
+      36,
+    )
+    expect(keyed).toContain("(Free)")
+    expect(keyed).not.toContain("Build · free")
   })
 
   test("shows busy status without a ticking elapsed timer", async () => {

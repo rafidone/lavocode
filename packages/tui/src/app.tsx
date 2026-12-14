@@ -859,11 +859,18 @@ export function App(props: AppProps) {
   const contextPercent = createMemo(() => Math.min(100, Math.round((contextTokens() / 200000) * 100)))
   const fallbackModelName = (id: string) => {
     const names: Record<string, string> = {
-      "free:vireonix-auto": "Vireonix Auto (Free, No Key)",
-      "free:flm-auto": "FLM Auto (Free, No Key)",
-      "free:apiaifree": "ApiAIFree (Free, No Key)",
+      "free:vireonix-auto": "Vireonix Auto (Free)",
+      "free:flm-auto": "FLM Auto (Free)",
+      "free:apiaifree": "Apiaifree (Free)",
     }
-    return names[id] ?? id.split(":").at(-1)?.replace(/-/g, " ") ?? id
+    if (names[id]) return names[id]
+    const separator = id.indexOf(":")
+    let model = separator === -1 ? id : id.slice(separator + 1)
+    const free = model.endsWith(":free")
+    if (free) model = model.slice(0, -":free".length)
+    const label = model.split("/").at(-1) ?? model
+    const readable = label.replace(/[-_]/g, " ").replace(/\b\w/g, (char) => char.toUpperCase())
+    return `${readable}${free ? " (Free)" : ""}`
   }
   const modelName = (id: string) => modelsCache().find((model) => model.id === id)?.name ?? fallbackModelName(id)
   const permissionRequest = () => {

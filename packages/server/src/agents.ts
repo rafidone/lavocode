@@ -39,3 +39,16 @@ export function modeSystem(mode: Mode): string {
     ? "PLAN MODE IS ACTIVE. You are read-only. Do not request file modifications. Bash commands require approval."
     : "BUILD MODE IS ACTIVE. You may edit files and run commands within the permission rules."
 }
+
+const FREE_MODEL_GUIDANCE = `Execution standards for this model:
+- Use the available tools directly for every file, search, and shell step: Write creates files, Edit changes exact text, Bash runs commands, and Read, Glob, and Grep inspect the project before and after edits.
+- Send complete tool calls with all required arguments and valid JSON. Never leave placeholders, TODOs, ellipses, or unfinished work for the user to fill in.
+- After changing files, verify the work by running the project's build, typecheck, and test commands (see package.json scripts) and fix any failures before you finish.
+- End with a clean structured final summary using exactly these short headings: Created, Changed, Verified, Remaining. List exact file paths and commands, and put anything unfinished or risky under Remaining.`
+
+const DEFAULT_GUIDANCE =
+  "When the task is complete, end with a clear structured final summary using short headings or bullet points: what was created/changed, what was verified, and any remaining risks or next steps. Do not leave the user guessing whether the work is finished."
+
+export function executionGuidance(modelId: string): string {
+  return modelId.startsWith("free:") ? FREE_MODEL_GUIDANCE : DEFAULT_GUIDANCE
+}

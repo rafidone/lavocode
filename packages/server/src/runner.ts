@@ -3,7 +3,7 @@ import { newId } from "@lavocode/schema"
 import { EventBus, PermissionBroker, type SessionStore } from "@lavocode/core"
 import { executeTool, openAIToolDefinitions, toolDefinitions } from "@lavocode/tools"
 import { streamModel, unavailableReason } from "@lavocode/providers"
-import { getAgent, modeSystem } from "./agents.js"
+import { executionGuidance, getAgent, modeSystem } from "./agents.js"
 import { expandMentions, projectContext } from "./project.js"
 
 export type RunInput = {
@@ -138,7 +138,7 @@ export class SessionRunner {
         modeSystem(mode),
         context ? `Project context:\n${context}` : "",
         mentions ? `Mentioned files:\n${mentions}` : "",
-        "When the task is complete, end with a clear structured final summary using short headings or bullet points: what was created/changed, what was verified, and any remaining risks or next steps. Do not leave the user guessing whether the work is finished.",
+        executionGuidance(modelId),
       ]
         .filter(Boolean)
         .join("\n\n")
@@ -321,6 +321,11 @@ export class SessionRunner {
         }
 
         if (!finish || finish.reason !== "tool_calls" || calls.size === 0) {
+          if (finish?.reason === "length") {
+            const note = "The response was truncated before it finished. Type `continue` to resume."
+            finalText = finalText.trim() ? `${finalText.trim()}\n\n${note}` : note
+            this.store.updatePart(textPartId, finalText)
+          }
           if (step === this.config.maxSteps - 1 && !stepText.trim()) {
             finalText =
               "Reached the step limit before producing a final summary. Type `continue` to resume from the current session state."
@@ -384,7 +389,8 @@ export class SessionRunner {
           try {
             args = JSON.parse(call.args || "{}") as Record<string, unknown>
           } catch {
-            const output = "Invalid tool arguments"
+            const snippet = call.args.trim().slice(0, 200)
+            const output = `Invalid tool arguments${snippet ? `: ${snippet}` : ""}. Retry with valid JSON.`
             this.recordToolFailure(
               sessionId,
               assistantMessageId,

@@ -2,6 +2,39 @@ import type { StreamChunk, StreamInput } from "@lavocode/schema"
 import { sseLines } from "./sse.js"
 import type { ProviderContext } from "./types.js"
 
+const RETRYABLE_STATUS = new Set([429, 500, 502, 503, 504])
+const RETRY_DELAYS_MS = [200, 400]
+
+function delay(ms: number, signal?: AbortSignal): Promise<void> {
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(signal.reason ?? new Error("Aborted"))
+      return
+    }
+    let timer: ReturnType<typeof setTimeout>
+    const onAbort = () => {
+      clearTimeout(timer)
+      reject(signal?.reason ?? new Error("Aborted"))
+    }
+    timer = setTimeout(() => {
+      signal?.removeEventListener("abort", onAbort)
+      resolve()
+    }, ms)
+    signal?.addEventListener("abort", onAbort, { once: true })
+  })
+}
+
+async function fetchCompletion(url: string, init: RequestInit, ctx: ProviderContext): Promise<Response> {
+  const attempts = ctx.provider === "free" ? RETRY_DELAYS_MS.length + 1 : 1
+  for (let attempt = 0; attempt < attempts; attempt++) {
+    const response = await fetch(url, init)
+    if (attempt === attempts - 1 || !RETRYABLE_STATUS.has(response.status)) return response
+    if (response.body) await response.body.cancel().catch(() => {})
+    await delay(RETRY_DELAYS_MS[attempt] ?? 0, ctx.signal)
+  }
+  throw new Error("unreachable")
+}
+
 function toMessages(input: StreamInput): unknown[] {
   const messages: unknown[] = [{ role: "system", content: input.system }]
   for (const message of input.messages) {
@@ -35,19 +68,23 @@ function toMessages(input: StreamInput): unknown[] {
 export async function* openAICompatible(ctx: ProviderContext): AsyncGenerator<StreamChunk> {
   const headers: Record<string, string> = { "content-type": "application/json", ...ctx.headers }
   if (ctx.apiKey && !headers.authorization) headers.authorization = `Bearer ${ctx.apiKey}`
-  const response = await fetch(`${ctx.baseURL.replace(/\/$/, "")}/chat/completions`, {
-    method: "POST",
-    headers,
-    signal: ctx.signal,
-    body: JSON.stringify({
-      model: ctx.model,
-      stream: true,
-      messages: toMessages(ctx.input),
-      tools: ctx.input.tools.map((tool) => ({ type: "function", function: tool })),
-      ...(ctx.input.temperature === undefined ? {} : { temperature: ctx.input.temperature }),
-      ...(ctx.input.maxTokens === undefined ? {} : { max_tokens: ctx.input.maxTokens }),
-    }),
-  })
+  const response = await fetchCompletion(
+    `${ctx.baseURL.replace(/\/$/, "")}/chat/completions`,
+    {
+      method: "POST",
+      headers,
+      signal: ctx.signal,
+      body: JSON.stringify({
+        model: ctx.model,
+        stream: true,
+        messages: toMessages(ctx.input),
+        tools: ctx.input.tools.map((tool) => ({ type: "function", function: tool })),
+        ...(ctx.input.temperature === undefined ? {} : { temperature: ctx.input.temperature }),
+        ...(ctx.input.maxTokens === undefined ? {} : { max_tokens: ctx.input.maxTokens }),
+      }),
+    },
+    ctx,
+  )
   if (!response.ok) {
     const raw = (await response.text()).slice(0, 500)
     let parsedMessage = ""
@@ -86,14 +123,20 @@ export async function* openAICompatible(ctx: ProviderContext): AsyncGenerator<St
           message: `${ctx.provider} rate limited the request (HTTP 429). ${parsedMessage || raw.slice(0, 200)} Try again shortly or switch models with /models.`,
         }
       }
+    } else if (ctx.provider === "free" && response.status >= 500) {
+      yield {
+        type: "error",
+        message: `Built-in free model is temporarily unavailable (HTTP ${response.status}). Try /models to switch to another free model, or /connect openrouter <api-key>. ${parsedMessage || raw}`,
+      }
     } else {
       yield { type: "error", message: `${ctx.provider} returned ${response.status}: ${parsedMessage || raw}` }
     }
     return
   }
 
-  const toolArgs = new Map<number, string>()
-  const toolMeta = new Map<number, { id: string; name: string }>()
+  type ToolState = { id: string; name?: string; args: string; started: boolean; ended: boolean }
+  const toolCalls = new Map<string, ToolState>()
+  let syntheticIndex = 0
   let usageEmitted = false
   for await (const line of sseLines(response, ctx.signal)) {
     if (line === "[DONE]") break
@@ -137,23 +180,40 @@ export async function* openAICompatible(ctx: ProviderContext): AsyncGenerator<St
     const reasoning = choice.delta?.reasoning_content ?? choice.delta?.reasoning
     if (reasoning) yield { type: "reasoning.delta", text: reasoning }
     for (const call of choice.delta?.tool_calls ?? []) {
-      const index = call.index
-      const meta = toolMeta.get(index) ?? { id: call.id ?? `call_${index}`, name: call.function?.name ?? "tool" }
-      if (!toolMeta.has(index)) {
-        toolMeta.set(index, meta)
-        toolArgs.set(index, "")
-        yield { type: "tool_call.start", id: meta.id, name: meta.name }
+      // Some providers omit `index` or send the name/id in a later chunk. Key
+      // by index when present and buffer the call until its name is known so
+      // the runner never receives a call named "tool".
+      const key = typeof call.index === "number" ? String(call.index) : (call.id ?? `auto_${syntheticIndex++}`)
+      const state: ToolState = toolCalls.get(key) ?? {
+        id: call.id ?? `call_${key}`,
+        name: undefined,
+        args: "",
+        started: false,
+        ended: false,
       }
-      if (call.function?.arguments) {
-        const delta = call.function.arguments
-        toolArgs.set(index, (toolArgs.get(index) ?? "") + delta)
-        yield { type: "tool_call.delta", id: meta.id, argsDelta: delta }
+      if (!toolCalls.has(key)) toolCalls.set(key, state)
+      if (!state.started && call.id) state.id = call.id
+      if (call.function?.name && !state.name) state.name = call.function.name
+      if (call.function?.arguments) state.args += call.function.arguments
+      if (state.name && !state.started) {
+        state.started = true
+        yield { type: "tool_call.start", id: state.id, name: state.name }
+        if (state.args) yield { type: "tool_call.delta", id: state.id, argsDelta: state.args }
+      } else if (state.started && call.function?.arguments) {
+        yield { type: "tool_call.delta", id: state.id, argsDelta: call.function.arguments }
       }
     }
     if (choice.finish_reason) {
-      for (const [index, meta] of toolMeta) {
-        void index
-        yield { type: "tool_call.end", id: meta.id }
+      for (const state of toolCalls.values()) {
+        if (!state.started) {
+          state.started = true
+          yield { type: "tool_call.start", id: state.id, name: state.name ?? "tool" }
+          if (state.args) yield { type: "tool_call.delta", id: state.id, argsDelta: state.args }
+        }
+        if (!state.ended) {
+          state.ended = true
+          yield { type: "tool_call.end", id: state.id }
+        }
       }
       yield {
         type: "finish",

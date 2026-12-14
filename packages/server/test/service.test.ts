@@ -153,7 +153,8 @@ describe("local service", () => {
       expect(free.map((model) => model.id)).toEqual(["free:vireonix-auto", "free:flm-auto", "free:apiaifree"])
       expect(free.every((model) => model.status === "ready")).toBe(true)
       expect(free.some((model) => /no api key required/i.test(model.statusMessage ?? ""))).toBe(true)
-      expect(free.some((model) => /no key/i.test(model.name))).toBe(true)
+      expect(free.map((model) => model.name)).toEqual(["Vireonix Auto (Free)", "FLM Auto (Free)", "Apiaifree (Free)"])
+      expect(free.every((model) => !/no key/i.test(model.name))).toBe(true)
     } finally {
       clearModelCache()
     }

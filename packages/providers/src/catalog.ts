@@ -9,7 +9,7 @@ export const MODEL_CATALOG: ModelInfo[] = [
   {
     id: "free:vireonix-auto",
     provider: "free",
-    name: "Vireonix Auto (Free, No Key)",
+    name: "Vireonix Auto (Free)",
     contextWindow: 128000,
     tools: true,
     reasoning: false,
@@ -18,7 +18,7 @@ export const MODEL_CATALOG: ModelInfo[] = [
   {
     id: "free:flm-auto",
     provider: "free",
-    name: "FLM Auto (Free, No Key)",
+    name: "FLM Auto (Free)",
     contextWindow: 65536,
     tools: true,
     reasoning: true,
@@ -27,7 +27,7 @@ export const MODEL_CATALOG: ModelInfo[] = [
   {
     id: "free:apiaifree",
     provider: "free",
-    name: "ApiAIFree (Free, No Key)",
+    name: "Apiaifree (Free)",
     contextWindow: 32000,
     tools: true,
     reasoning: false,
