@@ -9,13 +9,14 @@ import {
   type Session,
 } from "@lavocode/schema"
 import { App, setActiveTheme, type AppInitialState, type Block, type TuiClient } from "../src/app.js"
+import type { FrameScheduler } from "../src/animation.js"
 import type {
   ClipboardClearResult,
   ClipboardReadResult,
   ClipboardService,
   ClipboardWriteResult,
 } from "../src/clipboard.js"
-import { ACTIVE_FRAMES, ACTIVE_FRAME_MS, themeNames, defaultThemeName } from "@lavocode/theme"
+import { ACTIVE_FRAMES, themeNames, defaultThemeName } from "@lavocode/theme"
 
 const session: Session = {
   id: "session-smoke",
@@ -219,11 +220,19 @@ async function renderSetup(
   height = 30,
   testClient: TuiClient = client,
   clipboard: ClipboardService = fakeClipboard().service,
+  frameScheduler?: FrameScheduler,
 ) {
   setActiveTheme("lavocode-mono")
   const setup = await testRender(
     () => (
-      <App client={testClient} session={session} projectPath="/workspace" initial={initial} clipboard={clipboard} />
+      <App
+        client={testClient}
+        session={session}
+        projectPath="/workspace"
+        initial={initial}
+        clipboard={clipboard}
+        frameScheduler={frameScheduler}
+      />
     ),
     { width, height, useMouse: true },
   )
@@ -249,6 +258,19 @@ function columnOf(frame: string, needle: string, row = 0): number {
 
 function activeGlyphs(frame: string): string[] {
   return Array.from(frame).filter((char) => ACTIVE_FRAMES.includes(char))
+}
+
+function manualFrameScheduler() {
+  let callback: (() => void) | undefined
+  const scheduler: FrameScheduler = {
+    schedule(next) {
+      callback = next
+      return () => {
+        callback = undefined
+      }
+    },
+  }
+  return { scheduler, tick: () => callback?.() }
 }
 
 describe("App render smoke", () => {
@@ -397,18 +419,22 @@ describe("App render smoke", () => {
   })
 
   test("advances a single-width Braille spinner while work is active", async () => {
-    const setup = await renderSetup({ status: "Thinking", busy: true }, 100, 30)
+    const frames = manualFrameScheduler()
+    const setup = await renderSetup(
+      { status: "Thinking", busy: true },
+      100,
+      30,
+      client,
+      fakeClipboard().service,
+      frames.scheduler,
+    )
     try {
       const first = activeGlyphs(setup.captureCharFrame())
       expect(first.length).toBeGreaterThan(0)
 
-      let second = first
-      const deadline = Date.now() + ACTIVE_FRAME_MS * 8
-      while (Date.now() < deadline && second.every((glyph, index) => glyph === first[index])) {
-        await new Promise((resolve) => setTimeout(resolve, 20))
-        await setup.flush()
-        second = activeGlyphs(setup.captureCharFrame())
-      }
+      frames.tick()
+      await setup.flush()
+      const second = activeGlyphs(setup.captureCharFrame())
       expect(second.length).toBeGreaterThan(0)
       expect(second).not.toEqual(first)
     } finally {

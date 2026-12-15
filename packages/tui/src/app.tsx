@@ -29,7 +29,7 @@ import {
 } from "@lavocode/schema"
 import { LavocodeClient } from "@lavocode/client"
 import { activeFrame, defaultThemeName, getTheme, themeNames, toolFrame, type Theme } from "@lavocode/theme"
-import { createFrameClock } from "./animation.js"
+import { createFrameClock, type FrameScheduler } from "./animation.js"
 import {
   createTuiClipboard,
   normalizeClipboardText,
@@ -155,6 +155,8 @@ export type AppProps = {
   projectPath: string
   initial?: AppInitialState
   clipboard?: ClipboardService
+  /** Injection point for deterministic frame pacing in tests. */
+  frameScheduler?: FrameScheduler
 }
 
 export type TuiOptions = {
@@ -790,7 +792,7 @@ export function App(props: AppProps) {
   const [busy, setBusy] = createSignal(props.initial?.busy ?? false)
   const [interrupting, setInterrupting] = createSignal(false)
   const [frameTick, setFrameTick] = createSignal(0)
-  const frameClock = createFrameClock((tick) => setFrameTick(tick))
+  const frameClock = createFrameClock((tick) => setFrameTick(tick), props.frameScheduler)
   const activeGlyph = () => activeFrame(frameTick())
   const toolGlyph = () => toolFrame(frameTick())
   createEffect(() => {
