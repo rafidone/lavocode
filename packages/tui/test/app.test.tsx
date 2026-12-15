@@ -9,7 +9,6 @@ import {
   type Session,
 } from "@lavocode/schema"
 import { App, setActiveTheme, type AppInitialState, type Block, type TuiClient } from "../src/app.js"
-import type { FrameScheduler } from "../src/animation.js"
 import type {
   ClipboardClearResult,
   ClipboardReadResult,
@@ -220,19 +219,11 @@ async function renderSetup(
   height = 30,
   testClient: TuiClient = client,
   clipboard: ClipboardService = fakeClipboard().service,
-  frameScheduler?: FrameScheduler,
 ) {
   setActiveTheme("lavocode-mono")
   const setup = await testRender(
     () => (
-      <App
-        client={testClient}
-        session={session}
-        projectPath="/workspace"
-        initial={initial}
-        clipboard={clipboard}
-        frameScheduler={frameScheduler}
-      />
+      <App client={testClient} session={session} projectPath="/workspace" initial={initial} clipboard={clipboard} />
     ),
     { width, height, useMouse: true },
   )
@@ -258,19 +249,6 @@ function columnOf(frame: string, needle: string, row = 0): number {
 
 function activeGlyphs(frame: string): string[] {
   return Array.from(frame).filter((char) => ACTIVE_FRAMES.includes(char))
-}
-
-function manualFrameScheduler() {
-  let callback: (() => void) | undefined
-  const scheduler: FrameScheduler = {
-    schedule(next) {
-      callback = next
-      return () => {
-        callback = undefined
-      }
-    },
-  }
-  return { scheduler, tick: () => callback?.(), running: () => Boolean(callback) }
 }
 
 describe("App render smoke", () => {
@@ -418,40 +396,25 @@ describe("App render smoke", () => {
     expect(frame).not.toMatch(/\b\d{2}:\d{2}\b/)
   })
 
-  test("advances a single-width Braille spinner while work is active", async () => {
-    const frames = manualFrameScheduler()
-    const setup = await renderSetup(
-      { status: "Thinking", busy: true },
-      100,
-      30,
-      client,
-      fakeClipboard().service,
-      frames.scheduler,
-    )
-    try {
-      const deadline = Date.now() + 2_000
-      while (!frames.running() && Date.now() < deadline) {
-        await new Promise((resolve) => setTimeout(resolve, 10))
-        await setup.flush()
-      }
-      expect(frames.running()).toBe(true)
-
-      const first = activeGlyphs(setup.captureCharFrame())
-      expect(first.length).toBeGreaterThan(0)
-
-      let second = first
-      const changeDeadline = Date.now() + 2_000
-      while (Date.now() < changeDeadline && second.every((glyph, index) => glyph === first[index])) {
-        frames.tick()
-        await setup.flush()
-        second = activeGlyphs(setup.captureCharFrame())
-      }
-      expect(second.length).toBeGreaterThan(0)
-      expect(second).not.toEqual(first)
-    } finally {
-      await setup.dispose()
+  test("renders successive Braille frames without changing row widths", async () => {
+    const streaming = {
+      id: "assistant-frames",
+      kind: "assistant" as const,
+      title: "Lavocode",
+      text: "working",
+      status: "streaming" as const,
+      startedAt: 1,
     }
-  }, 30_000)
+    const first = await renderState({ status: "Thinking", blocks: [streaming], frameTick: 0 }, 100, 30)
+    const second = await renderState({ status: "Thinking", blocks: [streaming], frameTick: 1 }, 100, 30)
+
+    const firstGlyphs = activeGlyphs(first)
+    const secondGlyphs = activeGlyphs(second)
+    expect(firstGlyphs.length).toBeGreaterThan(0)
+    expect(secondGlyphs.length).toBeGreaterThan(0)
+    expect(secondGlyphs).not.toEqual(firstGlyphs)
+    expect(first.split("\n").map((line) => line.length)).toEqual(second.split("\n").map((line) => line.length))
+  })
 
   test("shows active motion without synthetic thinking-step rows or key labels", async () => {
     const frame = await renderState({ status: "Thinking", busy: true }, 100, 30)
