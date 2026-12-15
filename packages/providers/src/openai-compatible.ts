@@ -35,60 +35,156 @@ async function fetchCompletion(url: string, init: RequestInit, ctx: ProviderCont
   throw new Error("unreachable")
 }
 
-function toMessages(input: StreamInput): unknown[] {
-  const messages: unknown[] = [{ role: "system", content: input.system }]
+function jsonString(value: unknown): string {
+  if (typeof value === "string") {
+    try {
+      JSON.parse(value)
+      return value
+    } catch {
+      return JSON.stringify({ value })
+    }
+  }
+  try {
+    return JSON.stringify(value ?? {})
+  } catch {
+    return "{}"
+  }
+}
+
+function asText(content: unknown): string {
+  return typeof content === "string" ? content : ""
+}
+
+export function toMessages(input: StreamInput): Array<Record<string, unknown>> {
+  const messages: Array<Record<string, unknown>> = [{ role: "system", content: input.system }]
   for (const message of input.messages) {
     if (message.role === "tool") {
       for (const part of message.content) {
-        if (part.type === "tool_result") {
-          messages.push({ role: "tool", tool_call_id: part.id, content: part.content })
-        }
+        if (part.type !== "tool_result") continue
+        const id = typeof part.id === "string" && part.id.trim() ? part.id : "tool_call"
+        messages.push({ role: "tool", tool_call_id: id, content: asText(part.content) })
       }
       continue
     }
+
     const text = message.content
       .filter((part) => part.type === "text")
       .map((part) => (part.type === "text" ? part.text : ""))
       .join("")
-    const toolCalls = message.content
-      .filter((part) => part.type === "tool_call")
-      .map((part) =>
-        part.type === "tool_call"
-          ? { id: part.id, type: "function", function: { name: part.name, arguments: JSON.stringify(part.args) } }
-          : null,
-      )
-      .filter(Boolean)
-    const value: Record<string, unknown> = { role: message.role, content: text || null }
-    if (toolCalls.length > 0) value.tool_calls = toolCalls
-    messages.push(value)
+
+    const toolCalls = message.content.flatMap((part) => {
+      if (part.type !== "tool_call") return []
+      const name = typeof part.name === "string" && part.name.trim() ? part.name : "tool"
+      const id = typeof part.id === "string" && part.id.trim() ? part.id : `call_${name}`
+      return [{ id, type: "function" as const, function: { name, arguments: jsonString(part.args) } }]
+    })
+
+    if (message.role === "assistant") {
+      const value: Record<string, unknown> = {
+        role: "assistant",
+        content: text.length > 0 ? text : toolCalls.length > 0 ? "" : "",
+      }
+      if (toolCalls.length > 0) value.tool_calls = toolCalls
+      // Skip completely empty assistant messages (no text, no tool calls).
+      if (text.length === 0 && toolCalls.length === 0) continue
+      messages.push(value)
+      continue
+    }
+
+    if (message.role === "user") {
+      if (!text.trim()) continue
+      messages.push({ role: "user", content: text })
+    }
   }
   return messages
+}
+
+function messageChars(message: Record<string, unknown>): number {
+  let total = asText(message.content).length
+  const toolCalls = message.tool_calls
+  if (Array.isArray(toolCalls)) total += JSON.stringify(toolCalls).length
+  if (typeof message.tool_call_id === "string") total += message.tool_call_id.length
+  return total
+}
+
+export function trimMessagesForPayload(
+  messages: Array<Record<string, unknown>>,
+  aggressive = false,
+): Array<Record<string, unknown>> {
+  const maxChars = aggressive ? 24_000 : 80_000
+  const keepTail = aggressive ? 8 : 20
+  const maxToolResultChars = aggressive ? 600 : 2_000
+
+  const system = messages[0]
+  const rest = messages.slice(1).map((message) => {
+    if (message.role !== "tool") return { ...message }
+    const content = asText(message.content)
+    if (content.length <= maxToolResultChars) return { ...message }
+    return {
+      ...message,
+      content: `${content.slice(0, maxToolResultChars)}\n\n[tool result truncated for request size]`,
+    }
+  })
+
+  const trimmed = system ? [system, ...rest] : rest
+  let total = trimmed.reduce((sum, message) => sum + messageChars(message), 0)
+  if (total <= maxChars && trimmed.length <= keepTail + 1) return trimmed
+
+  const tail = trimmed.slice(Math.max(1, trimmed.length - keepTail))
+  const dropped = Math.max(0, trimmed.length - 1 - tail.length)
+  const summary = {
+    role: "user",
+    content: `[Earlier conversation compacted for provider request size. Dropped ${dropped} older messages; keep using the latest tool results and user request.]`,
+  }
+  const compacted = system ? [system, summary, ...tail] : [summary, ...tail]
+  total = compacted.reduce((sum, message) => sum + messageChars(message), 0)
+  while (compacted.length > 3 && total > maxChars) {
+    const removed = compacted.splice(2, 1)[0]
+    if (removed) total -= messageChars(removed)
+  }
+  return compacted
+}
+
+function payloadError(status: number, message: string): boolean {
+  if (status !== 400) return false
+  return /context|too large|too many|token|length|payload|request could not be completed|invalid/i.test(message)
 }
 
 export async function* openAICompatible(ctx: ProviderContext): AsyncGenerator<StreamChunk> {
   const headers: Record<string, string> = { "content-type": "application/json", ...ctx.headers }
   if (ctx.apiKey && !headers.authorization) headers.authorization = `Bearer ${ctx.apiKey}`
-  const response = await fetchCompletion(
-    `${ctx.baseURL.replace(/\/$/, "")}/chat/completions`,
-    {
-      method: "POST",
-      headers,
-      signal: ctx.signal,
-      body: JSON.stringify({
-        model: ctx.model,
-        stream: true,
-        messages: toMessages(ctx.input),
-        tools: ctx.input.tools.map((tool) => ({ type: "function", function: tool })),
-        ...(ctx.input.temperature === undefined ? {} : { temperature: ctx.input.temperature }),
-        ...(ctx.input.maxTokens === undefined ? {} : { max_tokens: ctx.input.maxTokens }),
-      }),
-    },
-    ctx,
-  )
-  if (!response.ok) {
-    const raw = (await response.text()).slice(0, 500)
-    let parsedMessage = ""
-    let errorType = ""
+
+  const baseMessages = toMessages(ctx.input)
+  const attempts = [trimMessagesForPayload(baseMessages, false), trimMessagesForPayload(baseMessages, true)]
+  let response: Response | undefined
+  let raw = ""
+  let parsedMessage = ""
+  let errorType = ""
+
+  for (let index = 0; index < attempts.length; index++) {
+    const messages = attempts[index]!
+    response = await fetchCompletion(
+      `${ctx.baseURL.replace(/\/$/, "")}/chat/completions`,
+      {
+        method: "POST",
+        headers,
+        signal: ctx.signal,
+        body: JSON.stringify({
+          model: ctx.model,
+          stream: true,
+          messages,
+          tools: ctx.input.tools.map((tool) => ({ type: "function", function: tool })),
+          ...(ctx.input.temperature === undefined ? {} : { temperature: ctx.input.temperature }),
+          ...(ctx.input.maxTokens === undefined ? {} : { max_tokens: ctx.input.maxTokens }),
+        }),
+      },
+      ctx,
+    )
+    if (response.ok) break
+
+    raw = (await response.text()).slice(0, 500)
+    parsedMessage = ""
+    errorType = ""
     try {
       const obj = JSON.parse(raw) as { error?: { message?: string; type?: string } | string; message?: string }
       if (typeof obj.error === "string") parsedMessage = obj.error
@@ -98,17 +194,25 @@ export async function* openAICompatible(ctx: ProviderContext): AsyncGenerator<St
       } else if (typeof obj.message === "string") parsedMessage = obj.message
     } catch {}
 
+    const canRetry = index === 0 && payloadError(response.status, `${parsedMessage} ${raw}`)
+    if (!canRetry) break
+    if (response.body) await response.body.cancel().catch(() => {})
+    response = undefined
+  }
+
+  if (!response || !response.ok) {
+    const status = response?.status ?? 400
     if (ctx.provider === "lavocode") {
       yield {
         type: "error",
-        message: `Lavocode gateway at ${ctx.baseURL} is unavailable or misconfigured (HTTP ${response.status}). Run /connect lavocode <url>. ${parsedMessage || raw}`,
+        message: `Lavocode gateway at ${ctx.baseURL} is unavailable or misconfigured (HTTP ${status}). Run /connect lavocode <url>. ${parsedMessage || raw}`,
       }
-    } else if (response.status === 401 || response.status === 403) {
+    } else if (status === 401 || status === 403) {
       yield {
         type: "error",
-        message: `${ctx.provider} rejected the API key (HTTP ${response.status}). Run /connect ${ctx.provider} <api-key>.`,
+        message: `${ctx.provider} rejected the API key (HTTP ${status}). Run /connect ${ctx.provider} <api-key>.`,
       }
-    } else if (response.status === 429) {
+    } else if (status === 429) {
       const limit =
         /freeusage|free usage|usage limit|quota|rate.?limit/i.test(`${errorType} ${parsedMessage}`) ||
         /freeusage|free usage|usage limit|quota|rate.?limit/i.test(raw)
@@ -123,13 +227,13 @@ export async function* openAICompatible(ctx: ProviderContext): AsyncGenerator<St
           message: `${ctx.provider} rate limited the request (HTTP 429). ${parsedMessage || raw.slice(0, 200)} Try again shortly or switch models with /models.`,
         }
       }
-    } else if (ctx.provider === "free" && response.status >= 500) {
+    } else if (ctx.provider === "free" && status >= 500) {
       yield {
         type: "error",
-        message: `Built-in free model is temporarily unavailable (HTTP ${response.status}). Try /models to switch to another free model, or /connect openrouter <api-key>. ${parsedMessage || raw}`,
+        message: `Built-in free model is temporarily unavailable (HTTP ${status}). Try /models to switch to another free model, or /connect openrouter <api-key>. ${parsedMessage || raw}`,
       }
     } else {
-      yield { type: "error", message: `${ctx.provider} returned ${response.status}: ${parsedMessage || raw}` }
+      yield { type: "error", message: `${ctx.provider} returned ${status}: ${parsedMessage || raw}` }
     }
     return
   }

@@ -205,6 +205,62 @@ function runMark(status: BlockStatus | undefined, animated: string): string {
   return status === "running" || status === "streaming" ? animated : statusMark(status)
 }
 
+function safeArgs(text: string): Record<string, unknown> {
+  try {
+    const value = JSON.parse(text) as unknown
+    return value && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : {}
+  } catch {
+    return {}
+  }
+}
+
+function toolPath(args: Record<string, unknown>): string | undefined {
+  const value = args.path ?? args.filePath ?? args.file_path
+  return typeof value === "string" && value.trim() ? value.trim() : undefined
+}
+
+function bashCommand(args: Record<string, unknown>, raw: string): string {
+  const value = args.command
+  if (typeof value === "string" && value.trim()) return value.trim()
+  const trimmed = raw.trim()
+  if (!trimmed || trimmed === "{" || trimmed === "{}") return "(command unavailable)"
+  // Partial JSON from a stream can start with {"command":"...
+  const match = trimmed.match(/"command"\s*:\s*"((?:\\.|[^"\\])*)/)
+  if (match?.[1]) {
+    try {
+      return JSON.parse(`"${match[1]}"`) as string
+    } catch {
+      return match[1]
+    }
+  }
+  return truncate(trimmed, 120)
+}
+
+function previewLines(text: string, maxLines = 16): { lines: string[]; more: number } {
+  const lines = text.replaceAll("\r\n", "\n").replace(/\n$/, "").split("\n")
+  const shown = lines.slice(0, maxLines)
+  return { lines: shown, more: Math.max(0, lines.length - shown.length) }
+}
+
+function diffPreview(detail: string, maxLines = 18): string[] {
+  const lines = detail.replaceAll("\r\n", "\n").split("\n")
+  const start = lines.findIndex((line) => line.startsWith("@@") || line.startsWith("---") || line.startsWith("+++"))
+  const source = start >= 0 ? lines.slice(start) : lines
+  return source.filter((line) => line.length > 0).slice(0, maxLines)
+}
+
+function bashPreview(detail: string, maxLines = 8): string[] {
+  const lines = detail
+    .replaceAll("\r\n", "\n")
+    .split("\n")
+    .map((line) => line.replace(/\s+$/g, ""))
+    .filter((line, index, all) => !(line === "" && (index === 0 || index === all.length - 1)))
+  if (lines.length <= maxLines) return lines
+  const head = lines.slice(0, 4)
+  const tail = lines.slice(-3)
+  return [...head, `… (${lines.length - head.length - tail.length} more lines) …`, ...tail]
+}
+
 function compactionReasonLabel(reason: string): string {
   if (reason === "manual /compact") return "Requested with /compact"
   if (reason === "conversation reached the context compaction threshold") return "Context window threshold reached"
@@ -3049,43 +3105,97 @@ export function App(props: AppProps) {
       )
     }
     if (block.kind === "tool") {
+      const args = () => safeArgs(block.text || "")
       const detail = () => (block.detail || "").trim()
-      const summary = () => {
-        const raw = (block.text || "").trim()
-        const fromArgs = () => {
-          if (!raw) return undefined
-          try {
-            const obj = JSON.parse(raw) as Record<string, unknown>
-            const pick = obj.command ?? obj.path ?? obj.filePath ?? obj.pattern ?? obj.query ?? obj.url ?? obj.name
-            if (typeof pick === "string" && pick.trim()) {
-              const value = pick.trim()
-              return block.title === "Bash" ? `$ ${truncate(value, 110)}` : truncate(value, 120)
-            }
-          } catch {}
-          return undefined
-        }
-        const fromDetail = () => {
-          const d = detail()
-          if (!d) return undefined
-          const first =
+      const path = () => toolPath(args())
+      const isWrite = () => (block.title ?? "").toLowerCase() === "write"
+      const isEdit = () =>
+        (block.title ?? "").toLowerCase() === "edit" || (block.title ?? "").toLowerCase() === "apply patch"
+      const isBash = () => (block.title ?? "").toLowerCase() === "bash"
+      const command = () => bashCommand(args(), block.text || "")
+      const header = () => {
+        if (isBash()) return `Bash $ ${command()}`
+        if (isWrite()) return `Write ${path() ?? "file"}`
+        if (isEdit()) return `Edit ${path() ?? "file"}`
+        return `${block.title ?? "tool"}${path() ? ` ${path()}` : ""}`
+      }
+      const writePreview = () => {
+        const content = args().content
+        if (typeof content !== "string") return undefined
+        const preview = previewLines(content, 16)
+        return { ...preview, lines: preview.lines }
+      }
+      const editLines = () => (isEdit() ? diffPreview(detail(), 18) : [])
+      const bashLines = () => (isBash() ? bashPreview(detail(), 8) : [])
+      const fallback = () => {
+        if (isWrite() || isEdit() || isBash()) return undefined
+        const d = detail()
+        if (d)
+          return truncate(
             d
               .split(/\n/)
               .map((line) => line.trim())
-              .find(Boolean) ?? ""
-          return first ? truncate(first, 120) : undefined
-        }
-        if (block.title === "Bash") return fromArgs() ?? fromDetail()
-        return fromDetail() ?? fromArgs()
+              .find(Boolean) ?? "",
+            140,
+          )
+        return undefined
       }
       return (
         <box flexDirection="column" gap={0} paddingLeft={4}>
           <box flexDirection="row" gap={1} alignItems="center">
             <text fg={blockColor(block)}>{runMark(block.status, toolGlyph())}</text>
             <text fg={theme.text} attributes={TextAttributes.BOLD}>
-              {block.title ?? "tool"}
+              {header()}
             </text>
-            <For each={one(summary())}>{(value) => <text fg={theme.textMuted}>{value}</text>}</For>
+            <For each={one(fallback())}>{(value) => <text fg={theme.textMuted}>{value}</text>}</For>
           </box>
+          <For each={one(isWrite() ? writePreview() : undefined)}>
+            {(preview) => (
+              <box flexDirection="column" gap={0} paddingLeft={2}>
+                <For each={preview.lines}>
+                  {(line, index) => (
+                    <box flexDirection="row" gap={1}>
+                      <text fg={theme.textFaint}>{String(index() + 1).padStart(3, " ")}</text>
+                      <text fg={theme.success}>{line.length === 0 ? " " : line}</text>
+                    </box>
+                  )}
+                </For>
+                <For each={one(preview.more > 0 ? `… +${preview.more} more lines` : undefined)}>
+                  {(value) => <text fg={theme.textFaint}>{value}</text>}
+                </For>
+              </box>
+            )}
+          </For>
+          <For each={one(isEdit() && editLines().length > 0 ? editLines() : undefined)}>
+            {(lines) => (
+              <box flexDirection="column" gap={0} paddingLeft={2}>
+                <For each={lines}>
+                  {(line) => (
+                    <text
+                      fg={
+                        line.startsWith("+")
+                          ? theme.success
+                          : line.startsWith("-")
+                            ? theme.error
+                            : line.startsWith("@@")
+                              ? theme.accent
+                              : theme.textMuted
+                      }
+                    >
+                      {line}
+                    </text>
+                  )}
+                </For>
+              </box>
+            )}
+          </For>
+          <For each={one(isBash() && bashLines().length > 0 ? bashLines() : undefined)}>
+            {(lines) => (
+              <box flexDirection="column" gap={0} paddingLeft={2}>
+                <For each={lines}>{(line) => <text fg={theme.textMuted}>{line.length === 0 ? " " : line}</text>}</For>
+              </box>
+            )}
+          </For>
         </box>
       )
     }

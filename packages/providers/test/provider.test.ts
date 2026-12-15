@@ -12,6 +12,7 @@ import {
   streamModel,
   unavailableReason,
 } from "../src/index.js"
+import { openAICompatible, toMessages, trimMessagesForPayload } from "../src/openai-compatible.js"
 
 describe("provider registry", () => {
   test("parses provider prefixes", () => {
@@ -370,6 +371,126 @@ describe("provider registry", () => {
     const config = defaultConfig()
     expect(config.defaultModel).toBe("free:vireonix-auto")
     expect(await unavailableReason("opencode:big-pickle", config)).toContain("Unknown provider")
+  })
+
+  test("sanitizes OpenAI-compatible messages for tool-call history", () => {
+    const messages = toMessages({
+      modelId: "free:vireonix-auto",
+      system: "sys",
+      messages: [
+        { role: "user", content: [{ type: "text", text: "build it" }] },
+        {
+          role: "assistant",
+          content: [
+            { type: "text", text: "working" },
+            { type: "tool_call", id: "call_1", name: "write", args: { path: "a.ts", content: "x" } },
+          ],
+        },
+        { role: "tool", content: [{ type: "tool_result", id: "call_1", content: "ok", ok: true }] },
+        { role: "assistant", content: [{ type: "text", text: "" }] },
+        { role: "user", content: [{ type: "text", text: "   " }] },
+      ],
+      tools: [],
+    })
+
+    expect(messages[0]).toEqual({ role: "system", content: "sys" })
+    expect(messages[1]).toEqual({ role: "user", content: "build it" })
+    expect(messages[2]).toEqual({
+      role: "assistant",
+      content: "working",
+      tool_calls: [
+        { id: "call_1", type: "function", function: { name: "write", arguments: '{"path":"a.ts","content":"x"}' } },
+      ],
+    })
+    expect(messages[3]).toEqual({ role: "tool", tool_call_id: "call_1", content: "ok" })
+    // empty assistant/user messages are dropped
+    expect(messages).toHaveLength(4)
+    expect(JSON.stringify(messages)).not.toContain("metadata")
+  })
+
+  test("trims oversized payload history and keeps recent tool context", () => {
+    const messages: Array<Record<string, unknown>> = [{ role: "system", content: "sys" }]
+    for (let i = 0; i < 40; i++) {
+      messages.push({
+        role: "assistant",
+        content: "",
+        tool_calls: [{ id: `c${i}`, type: "function", function: { name: "bash", arguments: '{"command":"echo hi"}' } }],
+      })
+      messages.push({ role: "tool", tool_call_id: `c${i}`, content: `result-${i} ${"x".repeat(5000)}` })
+    }
+    const trimmed = trimMessagesForPayload(messages, true)
+    expect(trimmed[0]).toEqual({ role: "system", content: "sys" })
+    expect(
+      trimmed.some((m) => typeof m.content === "string" && m.content.includes("Earlier conversation compacted")),
+    ).toBe(true)
+    // aggressive trim keeps tail and truncates tool results
+    const toolMessages = trimmed.filter((m) => m.role === "tool")
+    expect(toolMessages.length).toBeLessThan(20)
+    expect(toolMessages.every((m) => String(m.content).length < 2000)).toBe(true)
+    const total = JSON.stringify(trimmed).length
+    expect(total).toBeLessThan(30_000)
+  })
+
+  test("retries free OpenAI-compatible request on payload 400 with trimmed history", async () => {
+    const bodies: Array<Record<string, unknown>> = []
+    const server = Bun.serve({
+      port: 0,
+      async fetch(request) {
+        const body = (await request.json()) as Record<string, unknown>
+        bodies.push(body)
+        if (bodies.length === 1) {
+          return new Response(JSON.stringify({ error: { message: "The request could not be completed" } }), {
+            status: 400,
+            headers: { "content-type": "application/json" },
+          })
+        }
+        return new Response(
+          `data: {"choices":[{"delta":{"content":"ok"}}]}\n\n` +
+            `data: {"choices":[{"delta":{},"finish_reason":"stop"}]}\n\n` +
+            `data: [DONE]\n\n`,
+          { headers: { "content-type": "text/event-stream" } },
+        )
+      },
+    })
+    try {
+      const bigMessages: StreamInput["messages"] = []
+      for (let i = 0; i < 30; i++) {
+        bigMessages.push({
+          role: "assistant",
+          content: [{ type: "tool_call", id: `call_${i}`, name: "bash", args: { command: "echo hi" } }],
+        })
+        bigMessages.push({
+          role: "tool",
+          content: [{ type: "tool_result", id: `call_${i}`, content: `out-${i} ${"y".repeat(4000)}`, ok: true }],
+        })
+      }
+      const chunks: StreamChunk[] = []
+      for await (const chunk of openAICompatible({
+        provider: "free",
+        model: "vireonix-auto",
+        baseURL: server.url.toString().replace(/\/$/, "") + "/v1",
+        input: {
+          modelId: "free:vireonix-auto",
+          system: "sys",
+          messages: [{ role: "user", content: [{ type: "text", text: "go" }] }, ...bigMessages],
+          tools: [{ name: "bash", description: "bash", parameters: { type: "object", properties: {} } }],
+        },
+        config: defaultConfig(),
+      })) {
+        chunks.push(chunk)
+      }
+      expect(bodies).toHaveLength(2)
+      const firstLen = JSON.stringify(bodies[0]?.messages).length
+      const secondLen = JSON.stringify(bodies[1]?.messages).length
+      expect(secondLen).toBeLessThan(firstLen)
+      const firstToolCalls = JSON.stringify(bodies[0]?.messages)
+      expect(firstToolCalls).toContain('"arguments":"{\\"command\\":\\"echo hi\\"}"')
+      expect(chunks.some((c) => c.type === "text.delta" && c.text === "ok")).toBe(true)
+      expect(chunks.some((c) => c.type === "error")).toBe(false)
+      expect(chunks.some((c) => c.type === "finish")).toBe(true)
+    } finally {
+      server.stop(true)
+    }
   })
 
   test("verifies connection details before accepting them", async () => {

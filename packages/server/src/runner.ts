@@ -612,14 +612,25 @@ export class SessionRunner {
     const detail = this.store.detail(sessionId)
     if (!detail || detail.messages.length < 8) return
     const lastCompaction = this.lastCompactionAt.get(sessionId) ?? 0
+    const recent = Date.now() - lastCompaction < 10_000
     const decision = compactionDecision({
       contextWindow: modelContextWindow(modelId),
       detail,
       inputTokens: this.lastInputTokens.get(sessionId),
       promptTokens: estimateTokens(prompt),
-      recentCompaction: Date.now() - lastCompaction < 10_000,
+      recentCompaction: recent,
     })
-    if (decision.compact && decision.reason) this.compact(sessionId, decision.reason, 8)
+    if (decision.compact && decision.reason) {
+      this.compact(sessionId, decision.reason, 8)
+      return
+    }
+    // Long multi-tool runs can exceed provider payload limits before token
+    // estimates hit the context threshold. Compact earlier to keep requests safe.
+    const toolResults = detail.parts.filter((part) => part.type === "tool_result").length
+    const totalChars = detail.parts.reduce((sum, part) => sum + part.text.length, 0)
+    if (!recent && (detail.messages.length >= 28 || toolResults >= 16 || totalChars >= 60_000)) {
+      this.compact(sessionId, "threshold", 6)
+    }
   }
 
   private compact(sessionId: string, reason: CompactionReason, keepRecent?: number): boolean {

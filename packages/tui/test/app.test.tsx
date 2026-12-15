@@ -812,6 +812,69 @@ describe("App render smoke", () => {
     expect(frame).not.toContain("snippet")
   })
 
+  test("renders write preview, edit diff, and bash command/output clearly", async () => {
+    const frame = await renderState(
+      {
+        status: "Ready",
+        blocks: [
+          {
+            id: "w1",
+            kind: "tool",
+            title: "Write",
+            text: JSON.stringify({ path: "tracker/src/store.ts", content: "export const x = 1\nexport const y = 2\n" }),
+            detail: "Created file successfully: tracker/src/store.ts",
+            status: "done",
+          },
+          {
+            id: "e1",
+            kind: "tool",
+            title: "Edit",
+            text: JSON.stringify({ path: "tracker/src/store.ts", old: "x = 1", new: "x = 42" }),
+            detail:
+              "Edited tracker/src/store.ts (1 replacement)\n--- tracker/src/store.ts\n+++ tracker/src/store.ts\n@@ -1,2 +1,2 @@\n-export const x = 1\n+export const x = 42\n export const y = 2",
+            status: "done",
+          },
+          {
+            id: "b1",
+            kind: "tool",
+            title: "Bash",
+            text: JSON.stringify({ command: "tsc --noEmit -p tsconfig.json" }),
+            detail: "src/app.ts(1,1): error TS1005\nexit code: 2",
+            status: "done",
+          },
+          {
+            id: "b2",
+            kind: "tool",
+            title: "Bash",
+            text: "{",
+            detail: "",
+            status: "error",
+          },
+        ],
+      },
+      140,
+      50,
+    )
+
+    expect(frame).toContain("Write tracker/src/store.ts")
+    expect(frame).toContain("export const x = 1")
+    expect(frame).toContain("export const y = 2")
+    expect(frame).toMatch(/\b1\b/)
+
+    expect(frame).toContain("Edit tracker/src/store.ts")
+    expect(frame).toContain("-export const x = 1")
+    expect(frame).toContain("+export const x = 42")
+
+    expect(frame).toContain("Bash $ tsc --noEmit -p tsconfig.json")
+    expect(frame).toContain("src/app.ts(1,1): error TS1005")
+    expect(frame).toContain("exit code: 2")
+
+    // malformed/partial bash args must not render as a broken tool label
+    expect(frame).not.toContain("bash1.4.5")
+    expect(frame).not.toContain("Bash $ {")
+    expect(frame).toContain("Bash $ (command unavailable)")
+  })
+
   test("renders a single top-right new-session control", async () => {
     let createCalls = 0
     const createClient: TuiClient = {
