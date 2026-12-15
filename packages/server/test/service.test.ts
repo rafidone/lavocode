@@ -476,4 +476,52 @@ describe("local service", () => {
       ollama.stop(true)
     }
   })
+
+  test("publishes manual compaction lifecycle events", async () => {
+    home = await mkdtemp(join(tmpdir(), "lavocode-service-"))
+    process.env.LAVOCODE_HOME = home
+    const projectPath = await mkdtemp(join(tmpdir(), "lavocode-project-"))
+    projects.push(projectPath)
+    service = await startService({ projectPath, config: defaultConfig(), token: "test-token", port: 0 })
+
+    const session = service.store.createSession(projectPath)
+    for (let index = 0; index < 6; index++) {
+      const id = `compact_${index}`
+      service.store.addMessage({
+        id,
+        sessionId: session.id,
+        role: index % 2 === 0 ? "user" : "assistant",
+        parentId: null,
+        createdAt: index + 1,
+      })
+      service.store.addPart({
+        id: `compact_part_${index}`,
+        messageId: id,
+        type: "text",
+        text: `Turn ${index + 1}: keep this note in the summary.`,
+        toolCallId: null,
+        metadata: {},
+        createdAt: index + 1,
+      })
+    }
+
+    const events: Array<{ type: string; phase?: string; reason?: string }> = []
+    const unsubscribe = service.events.subscribe((event) => events.push(event))
+    try {
+      const response = await fetch(`${service.info.url}/session/${session.id}/compact`, {
+        method: "POST",
+        headers: { authorization: "Bearer test-token" },
+      })
+      expect(response.status).toBe(200)
+      const result = (await response.json()) as { ok: boolean; reason?: string }
+      expect(result).toMatchObject({ ok: true, reason: "manual /compact" })
+
+      const compacting = events.filter((event) => event.type === "session.compacting")
+      expect(compacting.map((event) => event.phase)).toEqual(["start", "end"])
+      expect(compacting.every((event) => event.reason === "manual /compact")).toBe(true)
+      expect(events.find((event) => event.type === "session.compacted")?.reason).toBe("manual /compact")
+    } finally {
+      unsubscribe()
+    }
+  })
 })

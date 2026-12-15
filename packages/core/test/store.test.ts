@@ -2,6 +2,7 @@ import { afterEach, describe, expect, test } from "bun:test"
 import { mkdtemp, rm } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
+import type { Event } from "@lavocode/schema"
 import { EventBus } from "../src/session/events.js"
 import { admitPrompt } from "../src/session/inbox.js"
 import { SessionStore } from "../src/session/store.js"
@@ -171,6 +172,79 @@ describe("SessionStore", () => {
     expect(store.detail(session.id)).toBeUndefined()
     expect(store.pending(session.id)).toEqual([])
     expect(store.deleteSession(session.id)).toBe(false)
+  })
+
+  test("compacts old history into structured state and keeps recent turns", async () => {
+    const { store, bus } = await setup()
+    const session = store.createSession("/tmp/project")
+    const published: Event[] = []
+    bus.subscribe((event) => published.push(event))
+
+    const messages = [
+      [
+        "user",
+        "Objective: implement threshold-gated compaction in packages/core/src/session/store.ts\nReference: https://example.com/first\nReference: https://example.com/second",
+      ],
+      ["user", "Must preserve exact error string: Model response stalled (no progress for 90s)."],
+      ["assistant", "Decision: reuse the shared Braille clock instead of a second timer."],
+      ["tool", "Error: bun run typecheck failed in packages/tools/src/files.ts"],
+      ["assistant", "Completed the store extraction helper."],
+      ["user", "Next: add tests for the server threshold helper."],
+      ["assistant", "Keep recent turn A"],
+      ["user", "Keep recent turn B"],
+    ] as const
+
+    messages.forEach(([role, text], index) => {
+      const id = `msg_${index + 1}`
+      store.addMessage({ id, sessionId: session.id, role, parentId: null, createdAt: index + 1 })
+      store.addPart({
+        id: `part_${index + 1}`,
+        messageId: id,
+        type: "text",
+        text,
+        toolCallId: null,
+        metadata: {},
+        createdAt: index + 1,
+      })
+    })
+
+    const result = store.compactSession(session.id, { reason: "manual /compact", keepRecent: 2 })
+    expect(result.ok).toBe(true)
+    expect(result.before).toBe(8)
+    expect(result.after).toBe(3)
+
+    const detail = store.detail(session.id)
+    const summary = detail?.parts.find((part) => part.metadata.compacted === true)?.text ?? ""
+    for (const heading of [
+      "## Objective",
+      "## Requirements",
+      "## Decisions",
+      "## Work State",
+      "### Completed",
+      "### Active",
+      "### Blocked",
+      "## Next Move",
+      "## Relevant Files",
+      "## Important Context",
+    ]) {
+      expect(summary).toContain(heading)
+    }
+    expect(summary).toContain("packages/core/src/session/store.ts")
+    expect(summary).toContain("Model response stalled (no progress for 90s).")
+    expect(summary).toContain("Decision: reuse the shared Braille clock")
+    expect(summary).toContain("Compaction reason: manual /compact")
+    expect(summary).toContain("https://example.com/first")
+    expect(summary).toContain("https://example.com/second")
+    expect(detail?.parts.some((part) => part.text === "Keep recent turn A")).toBe(true)
+    expect(detail?.parts.some((part) => part.text === "Keep recent turn B")).toBe(true)
+    expect(published).toContainEqual({
+      type: "session.compacted",
+      sessionId: session.id,
+      before: 8,
+      after: 3,
+      summary,
+      reason: "manual /compact",
+    })
   })
 
   test("closing the store is idempotent", async () => {

@@ -423,6 +423,59 @@ describe("App render smoke", () => {
     expect(frame).not.toContain("No Key")
   })
 
+  test("shows a compact Braille indicator with no elapsed timer", async () => {
+    const frame = await renderState(
+      {
+        status: "Compacting context",
+        compacting: true,
+        frameTick: 2,
+        blocks: [
+          {
+            id: "compacting-row",
+            kind: "system",
+            title: "Compacting context",
+            text: "Context window threshold reached",
+            status: "running",
+            tone: "info",
+          },
+        ],
+      },
+      100,
+      30,
+    )
+    expect(frame).toContain("Compacting context")
+    expect(frame).toContain("Context window threshold reached")
+    expect(activeGlyphs(frame).length).toBeGreaterThan(0)
+    expect(frame).not.toMatch(/\b\d{2}:\d{2}\b/)
+  })
+
+  test("renders one completed compaction row with a status mark", async () => {
+    const frame = await renderState(
+      {
+        status: "Session compacted",
+        frameTick: 3,
+        blocks: [
+          {
+            id: "compacted-row",
+            kind: "system",
+            title: "Session compacted",
+            text: "8 messages -> 4 messages. Earlier context was summarized for future turns.",
+            status: "done",
+            tone: "info",
+          },
+        ],
+      },
+      100,
+      30,
+    )
+    expect(frame).toContain("Session compacted")
+    expect(frame).toContain("8 messages -> 4 messages")
+    expect(frame).toContain("✓")
+    expect(frame).not.toContain("Compacting context")
+    expect(frame.split("\n").filter((line) => line.includes("Session compacted")).length).toBeGreaterThan(0)
+    expect(frame).not.toMatch(/\b\d{2}:\d{2}\b/)
+  })
+
   test("stops the spinner on completion and failure while keeping status marks", async () => {
     const streaming = {
       id: "assistant-motion",

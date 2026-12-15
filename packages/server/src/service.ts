@@ -414,7 +414,13 @@ export async function startService(options: ServiceOptions = {}): Promise<Lavoco
       const id = compactParams.id!
       if (!store.getSession(id)) return errorResponse("Session not found", 404)
       if (runner.busy?.(id)) return errorResponse("Session is still running. Interrupt it before compacting.", 409)
-      return json(store.compactSession(id))
+      const reason = "manual /compact"
+      events.publish({ type: "session.compacting", sessionId: id, phase: "start", reason })
+      try {
+        return json(store.compactSession(id, { reason }))
+      } finally {
+        events.publish({ type: "session.compacting", sessionId: id, phase: "end", reason })
+      }
     }
 
     const exportParams = matchPath(pathname, routes.sessionExport.path)

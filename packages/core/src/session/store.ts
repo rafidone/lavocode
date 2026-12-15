@@ -11,6 +11,7 @@ import {
   type ToolCall,
   newId,
 } from "@lavocode/schema"
+import { buildCompactionSummary } from "./compaction.js"
 
 type SessionRow = {
   id: string
@@ -322,8 +323,8 @@ export class SessionStore {
 
   compactSession(
     id: string,
-    options: { keepRecent?: number } = {},
-  ): { ok: boolean; before: number; after: number; summary: string } {
+    options: { keepRecent?: number; reason?: string } = {},
+  ): { ok: boolean; before: number; after: number; summary: string; reason?: string } {
     const session = this.getSession(id)
     if (!session) return { ok: false, before: 0, after: 0, summary: "Session not found" }
     const detail = this.detail(id)
@@ -348,35 +349,19 @@ export class SessionStore {
 
     const oldIds = oldMessages.map((message) => message.id)
     const oldIdSet = new Set(oldIds)
-    const partsByMessage = new Map<string, Part[]>()
-    for (const part of detail.parts) {
-      if (!oldIdSet.has(part.messageId)) continue
-      const list = partsByMessage.get(part.messageId) ?? []
-      list.push(part)
-      partsByMessage.set(part.messageId, list)
-    }
-
-    const summaryLines = ["[Compacted session history]", `Compacted ${oldMessages.length} earlier messages.`]
-    for (const message of oldMessages) {
-      for (const part of partsByMessage.get(message.id) ?? []) {
-        if (part.type === "text") {
-          const line = part.text.replace(/\s+/g, " ").trim().slice(0, 160)
-          if (line) summaryLines.push(`- ${message.role}: ${line}`)
-        } else if (part.type === "tool_call") {
-          summaryLines.push(`- assistant tool_call: ${String(part.metadata.name ?? "tool")}`)
-        } else if (part.type === "tool_result") {
-          const line = part.text.replace(/\s+/g, " ").trim().slice(0, 120)
-          if (line) summaryLines.push(`- tool_result: ${line}`)
-        }
-      }
-      if (summaryLines.length >= 48) break
-    }
-    const summary = summaryLines.slice(0, 48).join("\n")
+    const oldParts = detail.parts.filter((part) => oldIdSet.has(part.messageId))
+    const summary = buildCompactionSummary(oldMessages, oldParts, { reason: options.reason })
 
     const now = Date.now()
     const summaryAt = Math.max(0, (keptMessages[0]?.createdAt ?? now) - 1)
     const summaryMessageId = newId("msg")
     const summaryPartId = newId("part")
+    const metadata = {
+      compacted: true,
+      before,
+      kept: keptMessages.length,
+      ...(options.reason ? { reason: options.reason } : {}),
+    }
     this.db.transaction(() => {
       for (const messageId of oldIds) {
         this.db.query("DELETE FROM parts WHERE message_id = ?").run(messageId)
@@ -390,15 +375,7 @@ export class SessionStore {
         .query(
           "INSERT INTO parts (id, message_id, type, text, tool_call_id, metadata, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
         )
-        .run(
-          summaryPartId,
-          summaryMessageId,
-          "text",
-          summary,
-          null,
-          JSON.stringify({ compacted: true, before, kept: keptMessages.length }),
-          summaryAt,
-        )
+        .run(summaryPartId, summaryMessageId, "text", summary, null, JSON.stringify(metadata), summaryAt)
       this.db.query("UPDATE sessions SET updated_at = ? WHERE id = ?").run(now, id)
     })()
 
@@ -412,14 +389,21 @@ export class SessionStore {
         type: "text",
         text: summary,
         toolCallId: null,
-        metadata: { compacted: true, before, kept: keptMessages.length },
+        metadata,
         createdAt: now,
       },
     })
-    this.record({ type: "session.compacted", sessionId: id, before, after, summary })
+    this.record({
+      type: "session.compacted",
+      sessionId: id,
+      before,
+      after,
+      summary,
+      ...(options.reason ? { reason: options.reason } : {}),
+    })
     const updated = this.getSession(id)
     if (updated) this.record({ type: "session.updated", session: updated })
-    return { ok: true, before, after, summary }
+    return { ok: true, before, after, summary, ...(options.reason ? { reason: options.reason } : {}) }
   }
 
   permissionGrants(sessionId?: string): string[] {

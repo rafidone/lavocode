@@ -77,6 +77,82 @@ describe("file tools", () => {
     expect(await Bun.file(join(dir, "src", "dollars.ts")).text()).toBe("const value = $& $1 $$ replacement\n")
   })
 
+  test("reports OpenCode-style create and overwrite results", async () => {
+    const { ctx, dir } = await setup()
+    const created = await executeTool(writeTool, { path: "src/created.ts", content: "export const a = 1\n" }, ctx)
+    expect(created.result).toBe("Created file successfully: src/created.ts")
+    const overwritten = await executeTool(writeTool, { path: "src/created.ts", content: "export const a = 2\n" }, ctx)
+    expect(overwritten.result).toBe("Wrote file successfully: src/created.ts")
+    expect(await Bun.file(join(dir, "src", "created.ts")).text()).toBe("export const a = 2\n")
+  })
+
+  test("requires a unique exact match unless replaceAll is set, and shows a diff", async () => {
+    const { ctx, dir } = await setup()
+    await writeFile(join(dir, "src", "ambiguous.ts"), "alpha\nbeta\nalpha\n")
+    const ambiguous = await executeTool(
+      editTool,
+      { path: "src/ambiguous.ts", oldString: "alpha", newString: "gamma" },
+      ctx,
+    )
+    expect(ambiguous.ok).toBe(false)
+    expect(ambiguous.result).toContain("Found 2 matches for oldString, but expected exactly one")
+    expect(ambiguous.result).toContain("set replaceAll to true")
+
+    const replaced = await executeTool(
+      editTool,
+      { path: "src/ambiguous.ts", oldString: "alpha", newString: "gamma", replaceAll: true },
+      ctx,
+    )
+    expect(replaced.ok).toBe(true)
+    expect(replaced.result).toContain("2 replacements")
+    expect(replaced.result).toContain("--- src/ambiguous.ts")
+    expect(replaced.result).toContain("-alpha")
+    expect(replaced.result).toContain("+gamma")
+    expect(await Bun.file(join(dir, "src", "ambiguous.ts")).text()).toBe("gamma\nbeta\ngamma\n")
+  })
+
+  test("reports actionable match failures and already-applied edits", async () => {
+    const { ctx, dir } = await setup()
+    await writeFile(join(dir, "src", "target.ts"), "const finalValue = 2\nconst unchanged = 3\n")
+    const missing = await executeTool(
+      editTool,
+      { path: "src/target.ts", oldString: "const missingValue = 1", newString: "const finalValue = 999" },
+      ctx,
+    )
+    expect(missing.result).toContain("Could not find oldString in src/target.ts. It must match exactly")
+    expect(missing.result).toContain("The closest lines in the file:")
+
+    const applied = await executeTool(
+      editTool,
+      { path: "src/target.ts", oldString: "const initialValue = 1", newString: "const finalValue = 2" },
+      ctx,
+    )
+    expect(applied.result).toContain("newString is already in the file, so this edit may already be applied.")
+
+    const identical = await executeTool(
+      editTool,
+      { path: "src/target.ts", oldString: "const finalValue = 2", newString: "const finalValue = 2" },
+      ctx,
+    )
+    expect(identical.result).toBe("No changes to apply: oldString and newString are identical.")
+  })
+
+  test("tolerates copied typographic characters and preserves CRLF endings", async () => {
+    const { ctx, dir } = await setup()
+    await writeFile(join(dir, "src", "quotes.ts"), "const title = “hello”\r\nconst next = 2\r\n")
+    const edited = await executeTool(
+      editTool,
+      {
+        path: "src/quotes.ts",
+        oldString: 'const title = "hello"\nconst next = 2\n',
+        newString: 'const title = "world"\nconst next = 2\n',
+      },
+      ctx,
+    )
+    expect(edited.ok).toBe(true)
+    expect(await Bun.file(join(dir, "src", "quotes.ts")).text()).toBe('const title = "world"\r\nconst next = 2\r\n')
+  })
+
   test("parses and applies patches", async () => {
     const { ctx, dir } = await setup()
     const patch = `*** Begin Patch

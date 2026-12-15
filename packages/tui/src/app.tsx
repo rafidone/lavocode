@@ -138,6 +138,7 @@ export type AppInitialState = {
   agentId?: string
   modelId?: string
   busy?: boolean
+  compacting?: boolean
   frameTick?: number
   overlay?: Overlay
   options?: Option[]
@@ -202,6 +203,14 @@ function statusMark(status: BlockStatus | undefined): string {
 
 function runMark(status: BlockStatus | undefined, animated: string): string {
   return status === "running" || status === "streaming" ? animated : statusMark(status)
+}
+
+function compactionReasonLabel(reason: string): string {
+  if (reason === "manual /compact") return "Requested with /compact"
+  if (reason === "conversation reached the context compaction threshold") return "Context window threshold reached"
+  if (reason === "context usage reached the compaction threshold") return "Context usage threshold reached"
+  if (reason === "prompt is large enough to overflow the context window") return "Large prompt"
+  return reason
 }
 
 function labelMode(mode: Mode): string {
@@ -789,13 +798,14 @@ export function App(props: AppProps) {
   const [agentId, setAgentId] = createSignal(props.initial?.agentId ?? props.session.agentId)
   const [modelId, setModelId] = createSignal(props.initial?.modelId ?? props.session.modelId)
   const [busy, setBusy] = createSignal(props.initial?.busy ?? false)
+  const [compacting, setCompacting] = createSignal(props.initial?.compacting ?? false)
   const [interrupting, setInterrupting] = createSignal(false)
   const [frameTick, setFrameTick] = createSignal(props.initial?.frameTick ?? 0)
   const frameClock = createFrameClock((tick) => setFrameTick(tick))
   const activeGlyph = () => activeFrame(frameTick())
   const toolGlyph = () => toolFrame(frameTick())
   createEffect(() => {
-    if (busy() && !interrupting()) frameClock.start()
+    if ((busy() && !interrupting()) || compacting()) frameClock.start()
     else frameClock.stop()
   })
   onCleanup(() => frameClock.stop())
@@ -832,6 +842,7 @@ export function App(props: AppProps) {
   let scrollRef: ScrollBoxRenderable | undefined
   let currentAssistantId: string | undefined
   let currentReasoningId: string | undefined
+  let currentCompactionId: string | undefined
   let currentPhaseId: string | undefined
   let stepCount = 0
   let pendingAssistantDelta = ""
@@ -1969,11 +1980,17 @@ export function App(props: AppProps) {
         systemBlock(result.summary || "Session is already compact.", "info")
         return
       }
+      // Keep the event-owned compaction row across the transcript reload so a
+      // single compact action never produces two system blocks.
+      const compactionBlock = blocks().find((block) => block.title === "Session compacted")
       await reloadSession()
-      systemBlock(
-        `Session compacted: ${result.before} messages -> ${result.after} messages. Earlier context was summarized for future turns.`,
-        "info",
-      )
+      if (compactionBlock) setBlocks((current) => [...current, compactionBlock])
+      else {
+        systemBlock(
+          `Session compacted: ${result.before} messages -> ${result.after} messages. Earlier context was summarized for future turns.`,
+          "info",
+        )
+      }
       setStatus("Session compacted")
     } catch (error) {
       systemBlock(`Compact failed: ${error instanceof Error ? error.message : String(error)}`, "error")
@@ -2406,6 +2423,52 @@ export function App(props: AppProps) {
         setBusy(false)
         setStatus("Conversation cleared")
         return
+      case "session.compacting":
+        if (event.phase === "start") {
+          setCompacting(true)
+          currentCompactionId = newId("blk")
+          appendBlock({
+            id: currentCompactionId,
+            kind: "system",
+            title: "Compacting context",
+            text: compactionReasonLabel(event.reason),
+            status: "running",
+            tone: "info",
+          })
+          setStatus("Compacting context")
+        } else {
+          setCompacting(false)
+          if (currentCompactionId) {
+            updateBlock(currentCompactionId, { status: "done", finishedAt: Date.now() })
+            currentCompactionId = undefined
+          }
+          if (!busy() && status() === "Compacting context") setStatus("Ready")
+        }
+        return
+      case "session.compacted": {
+        const text = `${event.before} messages -> ${event.after} messages. Earlier context was summarized for future turns.${
+          event.reason ? ` ${compactionReasonLabel(event.reason)}.` : ""
+        }`
+        if (currentCompactionId) {
+          updateBlock(currentCompactionId, {
+            title: "Session compacted",
+            text,
+            status: "done",
+            finishedAt: Date.now(),
+          })
+        } else {
+          appendBlock({
+            id: newId("blk"),
+            kind: "system",
+            title: "Session compacted",
+            text,
+            status: "done",
+            tone: "info",
+          })
+        }
+        setStatus("Session compacted")
+        return
+      }
       case "session.status":
         if (event.status === "running") {
           setInterrupting(false)
@@ -3049,14 +3112,20 @@ export function App(props: AppProps) {
     if (block.kind === "system") {
       const color = block.tone === "error" ? theme.error : theme.textMuted
       const rail = block.tone === "error" ? theme.error : theme.borderStrong
+      const compactionRow = () => block.title === "Compacting context" || block.title === "Session compacted"
       return (
         <box flexDirection="column" gap={0} paddingLeft={4}>
           <box flexDirection="row">
             <box width={1} flexShrink={0} backgroundColor={rail} />
             <box flexDirection="column" flexGrow={1} gap={0} paddingLeft={2} paddingRight={2}>
-              <text fg={color} attributes={TextAttributes.BOLD}>
-                {block.title ?? "System"}
-              </text>
+              <box flexDirection="row" gap={1} alignItems="center">
+                <For each={one(compactionRow() ? true : undefined)}>
+                  {() => <text fg={blockColor(block)}>{runMark(block.status, activeGlyph())}</text>}
+                </For>
+                <text fg={color} attributes={TextAttributes.BOLD}>
+                  {block.title ?? "System"}
+                </text>
+              </box>
               <RichText text={block.text} color={color} />
             </box>
           </box>

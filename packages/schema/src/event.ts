@@ -9,11 +9,18 @@ export const Event = z.discriminatedUnion("type", [
   z.object({ type: z.literal("session.updated"), session: Session }),
   z.object({ type: z.literal("session.cleared"), sessionId: z.string() }),
   z.object({
+    type: z.literal("session.compacting"),
+    sessionId: z.string(),
+    phase: z.enum(["start", "end"]),
+    reason: z.string(),
+  }),
+  z.object({
     type: z.literal("session.compacted"),
     sessionId: z.string(),
     before: z.number(),
     after: z.number(),
     summary: z.string(),
+    reason: z.string().optional(),
   }),
   z.object({ type: z.literal("session.status"), sessionId: z.string(), status: SessionStatus }),
   z.object({ type: z.literal("message.updated"), messageId: z.string(), sessionId: z.string(), role: z.string() }),

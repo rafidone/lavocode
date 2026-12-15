@@ -5,6 +5,13 @@ import { executeTool, openAIToolDefinitions, toolDefinitions } from "@lavocode/t
 import { streamModel, unavailableReason } from "@lavocode/providers"
 import { executionGuidance, getAgent, modeSystem } from "./agents.js"
 import { expandMentions, projectContext } from "./project.js"
+import {
+  compactionDecision,
+  compactionReasonText,
+  estimateTokens,
+  modelContextWindow,
+  type CompactionReason,
+} from "./compaction.js"
 
 export type RunInput = {
   text: string
@@ -26,6 +33,8 @@ type CollectedCall = {
 export class SessionRunner {
   private readonly controllers = new Map<string, AbortController>()
   private readonly lastOutput = new Map<string, string>()
+  private readonly lastInputTokens = new Map<string, number>()
+  private readonly lastCompactionAt = new Map<string, number>()
 
   constructor(
     private readonly config: Config,
@@ -150,6 +159,7 @@ export class SessionRunner {
         this.events.publish({ type: "status.updated", sessionId, text: "Thinking" })
         this.events.publish({ type: "model.stream.started", sessionId, modelId, at: Date.now() })
 
+        this.maybeAutoCompact(sessionId, modelId, rawPrompt)
         const messages = this.modelMessages(sessionId)
         const tools = toolDefinitions(stepMode, true)
         const streamInput: StreamInput = {
@@ -259,6 +269,7 @@ export class SessionRunner {
               if (call) call.ended = true
             }
             if (chunk.type === "usage") {
+              if (chunk.inputTokens > 0) this.lastInputTokens.set(sessionId, chunk.inputTokens)
               this.store.updatePartMetadata(textPartId, {
                 inputTokens: chunk.inputTokens,
                 outputTokens: chunk.outputTokens,
@@ -594,6 +605,35 @@ export class SessionRunner {
     } finally {
       // Subagent transcripts are scratch work; keep them out of the session list.
       this.store.deleteSession(child.id)
+    }
+  }
+
+  private maybeAutoCompact(sessionId: string, modelId: string, prompt: string): void {
+    const detail = this.store.detail(sessionId)
+    if (!detail || detail.messages.length < 8) return
+    const lastCompaction = this.lastCompactionAt.get(sessionId) ?? 0
+    const decision = compactionDecision({
+      contextWindow: modelContextWindow(modelId),
+      detail,
+      inputTokens: this.lastInputTokens.get(sessionId),
+      promptTokens: estimateTokens(prompt),
+      recentCompaction: Date.now() - lastCompaction < 10_000,
+    })
+    if (decision.compact && decision.reason) this.compact(sessionId, decision.reason, 8)
+  }
+
+  private compact(sessionId: string, reason: CompactionReason, keepRecent?: number): boolean {
+    const reasonText = compactionReasonText(reason)
+    this.events.publish({ type: "session.compacting", sessionId, phase: "start", reason: reasonText })
+    try {
+      const result = this.store.compactSession(sessionId, { reason: reasonText, ...(keepRecent ? { keepRecent } : {}) })
+      if (result.ok) {
+        this.lastCompactionAt.set(sessionId, Date.now())
+        this.lastInputTokens.delete(sessionId)
+      }
+      return result.ok
+    } finally {
+      this.events.publish({ type: "session.compacting", sessionId, phase: "end", reason: reasonText })
     }
   }
 

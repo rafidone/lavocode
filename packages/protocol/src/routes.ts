@@ -41,6 +41,7 @@ export const SessionCompactResult = z.object({
   before: z.number(),
   after: z.number(),
   summary: z.string(),
+  reason: z.string().optional(),
 })
 export const SessionListInput = z.object({
   projectPath: z.string().optional(),
