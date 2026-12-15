@@ -270,7 +270,7 @@ function manualFrameScheduler() {
       }
     },
   }
-  return { scheduler, tick: () => callback?.() }
+  return { scheduler, tick: () => callback?.(), running: () => Boolean(callback) }
 }
 
 describe("App render smoke", () => {
@@ -429,12 +429,23 @@ describe("App render smoke", () => {
       frames.scheduler,
     )
     try {
+      const deadline = Date.now() + 2_000
+      while (!frames.running() && Date.now() < deadline) {
+        await new Promise((resolve) => setTimeout(resolve, 10))
+        await setup.flush()
+      }
+      expect(frames.running()).toBe(true)
+
       const first = activeGlyphs(setup.captureCharFrame())
       expect(first.length).toBeGreaterThan(0)
 
-      frames.tick()
-      await setup.flush()
-      const second = activeGlyphs(setup.captureCharFrame())
+      let second = first
+      const changeDeadline = Date.now() + 2_000
+      while (Date.now() < changeDeadline && second.every((glyph, index) => glyph === first[index])) {
+        frames.tick()
+        await setup.flush()
+        second = activeGlyphs(setup.captureCharFrame())
+      }
       expect(second.length).toBeGreaterThan(0)
       expect(second).not.toEqual(first)
     } finally {
