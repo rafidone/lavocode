@@ -30,6 +30,8 @@ import {
 import { LavocodeClient } from "@lavocode/client"
 import { activeFrame, defaultThemeName, getTheme, themeNames, toolFrame, type Theme } from "@lavocode/theme"
 import { createFrameClock } from "./animation.js"
+import { readFileSync } from "node:fs"
+import { join } from "node:path"
 import {
   createTuiClipboard,
   normalizeClipboardText,
@@ -581,13 +583,28 @@ function throughput(block: Block): string | undefined {
   return `${(block.outputTokens / seconds).toFixed(1)} tok/s`
 }
 
-// A clean, custom monochrome wordmark in Lavocode's solid block style,
-// refined for crisp alignment, even strokes, and balanced spacing.
-const WORDMARK = [
-  "█      ███  █   █ █████ █████ █████ ████  █████",
-  "█     █████ █   █ █   █ █     █   █ █   █ ████ ",
-  "█████ █   █  ███  █████ █████ █████ ████  █████",
-]
+const WORDMARK = ["╦  ╔═╗╦  ╦╔═╗╔═╗╔═╗╔╦╗╔═╗", "║  ╠═╣╚╗╔╝║ ║║  ║ ║ ║║║╣ ", "╩═╝╩ ╩ ╚╝ ╚═╝╚═╝╚═╝═╩╝╚═╝"]
+const WORDMARK_COMPACT = ["L A V O C O D E"]
+
+function projectName(path: string): string {
+  const parts = path
+    .replace(/[\\/]+$/, "")
+    .split(/[\\/]/)
+    .filter(Boolean)
+  return parts[parts.length - 1] ?? path
+}
+
+function gitBranch(path: string): string | undefined {
+  try {
+    const head = readFileSync(join(path, ".git", "HEAD"), "utf8").trim()
+    const match = /^ref: refs\/heads\/(.+)$/.exec(head)
+    if (match?.[1]) return match[1]
+    if (/^[0-9a-f]{7,40}$/i.test(head)) return head.slice(0, 7)
+  } catch {
+    // not a git repo
+  }
+  return undefined
+}
 
 function formatSessionDate(session: Session): string {
   const date = new Date(session.createdAt)
@@ -1020,17 +1037,29 @@ export function App(props: AppProps) {
   })
   const isWelcome = () => blocks().length === 0 && !busy()
   const cardWidth = createMemo(() => Math.max(40, Math.min(144, dimensions().width - 10)))
+  const welcomeCardWidth = createMemo(() => Math.min(84, Math.max(46, dimensions().width - 8)))
+  const welcomeCardLeft = createMemo(() => Math.max(1, Math.round((dimensions().width - welcomeCardWidth()) / 2) + 1))
   const promptHeight = createMemo(() => {
-    const width = Math.max(40, cardWidth() - 8)
+    const width = Math.max(30, (isWelcome() ? welcomeCardWidth() : cardWidth()) - 8)
     const lines = textLines(promptText()).reduce(
       (total, line) => total + Math.max(1, Math.ceil(line.length / width)),
       0,
     )
-    return Math.max(2, Math.min(8, lines))
+    const max = isWelcome() ? 4 : 8
+    return Math.max(isWelcome() ? 1 : 2, Math.min(max, lines))
   })
-  const welcomeCardWidth = createMemo(() => Math.min(75, Math.max(40, dimensions().width - 10)))
-  const welcomeCardLeft = createMemo(() => Math.max(1, Math.round((dimensions().width - welcomeCardWidth()) / 2) + 1))
-  const welcomeTopSpacer = createMemo(() => Math.max(1, Math.floor(dimensions().height / 2) - 5))
+  const branchName = createMemo(() => gitBranch(props.projectPath))
+  const recentWelcomeSessions = createMemo(() =>
+    sessionsCache()
+      .filter((item) => item.projectId && item.id !== sessionId())
+      .slice(0, 3),
+  )
+  const welcomeTopSpacer = createMemo(() => {
+    const h = dimensions().height
+    const compact = h < 28
+    const base = compact ? 1 : Math.max(1, Math.floor(h / 2) - 9)
+    return base
+  })
   const composerPromptHeight = () => (isWelcome() ? 1 : promptHeight())
   const cardLeft = () => (isWelcome() ? welcomeCardLeft() : 2)
   const cardTop = createMemo(() =>
@@ -3033,107 +3062,139 @@ export function App(props: AppProps) {
   const Composer = (composerProps: { welcome?: boolean }) => {
     const width = () => (composerProps.welcome ? welcomeCardWidth() : cardWidth())
     const inputHeight = () => promptHeight()
-    const welcomeHint = "shift+tab agents  ctrl+p commands"
-    const welcomePath = () => truncateLeft(props.projectPath, Math.max(12, welcomeCardWidth() - welcomeHint.length - 4))
+    const inner = () => Math.max(20, width() - 4)
+    const modeAccent = () => (mode() === "plan" ? theme.warning : theme.accent)
+    const modeLabel = () => (mode() === "plan" ? " PLAN " : " BUILD ")
+    const modelLabel = () => {
+      const name = modelName(modelId())
+      return name.includes("(Free)") ? name.replace(" (Free)", " · Free") : name
+    }
+    const topRule = () => "─".repeat(Math.max(4, width() - 2))
+    const bottomRule = () => "─".repeat(Math.max(4, width() - 2))
+
+    const hintBar = () => {
+      if (!composerProps.welcome) return undefined
+      const items =
+        dimensions().width >= 78
+          ? ["tab switch mode", "ctrl+p commands", "@ files", "/models", "/connect"]
+          : ["tab mode", "ctrl+p commands", "@ files", "/models"]
+      return items.join("  ·  ")
+    }
+
     return (
-      <box width={width()} height={inputHeight() + 5} flexShrink={0} flexDirection="column">
+      <box width={width()} flexShrink={0} flexDirection="column">
         <box height={1} flexDirection="row">
-          <text fg={theme.userRail}>┃</text>
-        </box>
-        <box flexDirection="row" gap={2}>
-          <text fg={theme.userRail}>┃</text>
-          <textarea
-            ref={(element) => {
-              bindPromptRef(element ?? undefined)
-            }}
-            flexGrow={1}
-            focused={!overlay()}
-            height={inputHeight()}
-            wrapMode="word"
-            placeholder={'Ask anything… "Fix broken tests"'}
-            placeholderColor={theme.textFaint}
-            textColor={theme.text}
-            backgroundColor={theme.background}
-            focusedBackgroundColor={theme.background}
-            focusedTextColor={theme.text}
-            keyBindings={PROMPT_KEY_BINDINGS}
-            onKeyDown={(key) => {
-              if (key.ctrl && key.name === "p") {
-                key.preventDefault()
-                openCommands()
-                return
-              }
-            }}
-            onSubmit={() => void submitPrompt()}
-            onPaste={(event: PasteEvent) => {
-              handlePasteEvent(event, "prompt")
-            }}
-            onMouseDown={(event: MouseEvent) => {
-              handlePromptMouseDown(event)
-            }}
-            onContentChange={(value) => {
-              const text = typeof value === "string" ? value : (promptRef?.plainText ?? "")
-              const fromPaste = Date.now() - lastPasteAt < 1000
-              if (fromPaste) lastPasteAt = 0
-              if (promptPasteParts.length > 0) {
-                syncPromptPastedParts()
-                if (
-                  promptPasteParts.length === 0 ||
-                  !promptPasteParts.some((part) => text.includes(part.source.text))
-                ) {
-                  clearPromptPastedParts()
-                }
-              }
-              setPromptText(text)
-              if (status() === "Error" && text.length > 0) setStatus("Ready")
-              if (fromPaste) setMentions([])
-              else queueMicrotask(() => void refreshMentions(text))
-            }}
-          />
-        </box>
-        <box height={1} flexDirection="row">
-          <text fg={theme.userRail}>┃</text>
-        </box>
-        <box height={1} flexDirection="row" gap={1} alignItems="center">
-          <text fg={theme.userRail}>┃</text>
-          <text fg={theme.accent}>{composerProps.welcome ? ` ${labelMode(mode())}` : labelMode(mode())}</text>
-          <text fg={theme.textFaint}>·</text>
-          <text fg={theme.textMuted}>{modelName(modelId())}</text>
-          <For each={one(promptText().startsWith("!") ? true : undefined)}>
-            {() => <text fg={theme.textFaint}>· shell</text>}
-          </For>
+          <text fg={theme.borderStrong}>╭</text>
+          <text fg={theme.borderStrong}>{topRule()}</text>
+          <text fg={theme.borderStrong}>╮</text>
         </box>
         <box flexDirection="row">
-          <text fg={theme.userRail}>╹</text>
-          <text fg={theme.divider}>{"▀".repeat(Math.max(8, width() - 2))}</text>
+          <text fg={theme.borderStrong}>│</text>
+          <text fg={theme.background}> </text>
+          <box flexDirection="row" gap={1} flexGrow={1}>
+            <text fg={modeAccent()} attributes={TextAttributes.BOLD}>
+              {modeLabel()}
+            </text>
+            <text fg={theme.textFaint}>│</text>
+            <text fg={theme.textMuted}>{truncate(modelLabel(), Math.max(10, inner() - 18))}</text>
+          </box>
+          <text fg={theme.background}> </text>
+          <text fg={theme.borderStrong}>│</text>
         </box>
-        <box height={1} flexDirection="row" justifyContent="space-between">
-          <text fg={theme.textFaint}>{composerProps.welcome ? welcomePath() : props.projectPath}</text>
-          <For each={one(composerProps.welcome ? true : undefined)}>
-            {() => (
-              <box flexDirection="row" gap={0}>
-                <text fg="#ffffff" attributes={TextAttributes.BOLD}>
-                  shift+tab
-                </text>
-                <text fg={theme.textFaint}> agents </text>
-                <text fg="#ffffff" attributes={TextAttributes.BOLD}>
-                  ctrl+p
-                </text>
-                <text fg={theme.textFaint}> commands</text>
-              </box>
-            )}
+        <box height={1} flexDirection="row">
+          <text fg={theme.borderStrong}>│</text>
+          <text fg={theme.divider}>{` ${"─".repeat(Math.max(2, width() - 4))} `}</text>
+          <text fg={theme.borderStrong}>│</text>
+        </box>
+        <box flexDirection="row">
+          <text fg={theme.borderStrong}>│</text>
+          <text fg={theme.background}> </text>
+          <box flexGrow={1} flexDirection="column">
+            <textarea
+              ref={(element) => {
+                bindPromptRef(element ?? undefined)
+              }}
+              flexGrow={1}
+              focused={!overlay()}
+              height={inputHeight()}
+              wrapMode="word"
+              placeholder={
+                composerProps.welcome ? "Ask anything, @file to reference, / for commands..." : "Ask anything..."
+              }
+              placeholderColor={theme.textFaint}
+              textColor={theme.text}
+              backgroundColor={theme.background}
+              focusedBackgroundColor={theme.background}
+              focusedTextColor={theme.text}
+              keyBindings={PROMPT_KEY_BINDINGS}
+              onKeyDown={(key) => {
+                if (key.ctrl && key.name === "p") {
+                  key.preventDefault()
+                  openCommands()
+                  return
+                }
+              }}
+              onSubmit={() => void submitPrompt()}
+              onPaste={(event: PasteEvent) => {
+                handlePasteEvent(event, "prompt")
+              }}
+              onMouseDown={(event: MouseEvent) => {
+                handlePromptMouseDown(event)
+              }}
+              onContentChange={(value) => {
+                const text = typeof value === "string" ? value : (promptRef?.plainText ?? "")
+                const fromPaste = Date.now() - lastPasteAt < 1000
+                if (fromPaste) lastPasteAt = 0
+                if (promptPasteParts.length > 0) {
+                  syncPromptPastedParts()
+                  if (
+                    promptPasteParts.length === 0 ||
+                    !promptPasteParts.some((part) => text.includes(part.source.text))
+                  ) {
+                    clearPromptPastedParts()
+                  }
+                }
+                setPromptText(text)
+                if (status() === "Error" && text.length > 0) setStatus("Ready")
+                if (fromPaste) setMentions([])
+                else queueMicrotask(() => void refreshMentions(text))
+              }}
+            />
+          </box>
+          <text fg={theme.background}> </text>
+          <text fg={theme.borderStrong}>│</text>
+        </box>
+        <box height={1} flexDirection="row">
+          <text fg={theme.borderStrong}>│</text>
+          <text fg={theme.divider}>{` ${"─".repeat(Math.max(2, width() - 4))} `}</text>
+          <text fg={theme.borderStrong}>│</text>
+        </box>
+        <box height={1} flexDirection="row">
+          <text fg={theme.borderStrong}>│</text>
+          <text fg={theme.background}> </text>
+          <For each={one(composerProps.welcome ? hintBar() : undefined)}>
+            {(hint) => <text fg={theme.textFaint}>{truncate(hint, inner())}</text>}
           </For>
           <For each={one(composerProps.welcome ? undefined : true)}>
             {() => (
-              <box flexDirection="row" gap={0}>
-                <text fg={theme.textFaint}>{`${compactCount(contextTokens())} (${contextPercent()}%) · `}</text>
-                <text fg="#ffffff" attributes={TextAttributes.BOLD}>
-                  ctrl+p
-                </text>
-                <text fg={theme.textFaint}> commands</text>
+              <box flexDirection="row" gap={1}>
+                <text fg={theme.textFaint}>{`${compactCount(contextTokens())} (${contextPercent()}%)`}</text>
+                <text fg={theme.textFaint}>·</text>
+                <text fg={theme.textMuted}>ctrl+p commands</text>
+                <For each={one(promptText().startsWith("!") ? true : undefined)}>
+                  {() => <text fg={theme.warning}>· shell</text>}
+                </For>
               </box>
             )}
           </For>
+          <box flexGrow={1} />
+          <text fg={theme.background}> </text>
+          <text fg={theme.borderStrong}>│</text>
+        </box>
+        <box height={1} flexDirection="row">
+          <text fg={theme.borderStrong}>╰</text>
+          <text fg={theme.borderStrong}>{bottomRule()}</text>
+          <text fg={theme.borderStrong}>╯</text>
         </box>
       </box>
     )
@@ -3340,15 +3401,89 @@ export function App(props: AppProps) {
           <box flexGrow={1} flexDirection="column">
             <box height={welcomeTopSpacer()} />
             <box flexDirection="column" alignItems="center">
-              <For each={WORDMARK}>{(line) => <text fg={theme.greeting}>{line}</text>}</For>
+              <For each={dimensions().width >= 60 ? WORDMARK : WORDMARK_COMPACT}>
+                {(line) => <text fg={theme.greeting}>{line}</text>}
+              </For>
             </box>
             <box height={1} />
-            <box height={1} flexDirection="row" justifyContent="center">
-              <text fg={theme.greeting}>Build with agents, stay in flow</text>
+            <box height={1} flexDirection="row" justifyContent="center" gap={1}>
+              <text fg={theme.textMuted}>terminal coding agent</text>
+              <text fg={theme.textFaint}>·</text>
+              <text fg={theme.accent}>v{VERSION}</text>
             </box>
             <box height={1} />
             <box width="100%" flexShrink={0} flexDirection="row" justifyContent="center">
               <For each={one(overlay() ? undefined : true)}>{() => <Composer welcome />}</For>
+            </box>
+            <box height={1} />
+            <box width="100%" flexShrink={0} flexDirection="row" justifyContent="center">
+              <box width={welcomeCardWidth()} flexDirection="column" gap={0}>
+                <box height={1} flexDirection="row" gap={1}>
+                  <text fg={theme.textMuted}>
+                    {truncate(projectName(props.projectPath), Math.max(8, Math.floor(welcomeCardWidth() * 0.35)))}
+                  </text>
+                  <For each={one(branchName())}>
+                    {(branch) => (
+                      <>
+                        <text fg={theme.textFaint}>·</text>
+                        <text fg={theme.success}>
+                          {truncate(branch, Math.max(8, Math.floor(welcomeCardWidth() * 0.3)))}
+                        </text>
+                      </>
+                    )}
+                  </For>
+                  <box flexGrow={1} />
+                  <For each={one(dimensions().width >= 70 ? true : undefined)}>
+                    {() => (
+                      <text fg={theme.textFaint}>
+                        {truncateLeft(props.projectPath, Math.max(10, Math.floor(welcomeCardWidth() * 0.4)))}
+                      </text>
+                    )}
+                  </For>
+                </box>
+                <For each={one(dimensions().height >= 26 ? true : undefined)}>
+                  {() => (
+                    <box flexDirection="column" gap={0} paddingTop={1}>
+                      <For each={one(recentWelcomeSessions().length > 0 ? true : undefined)}>
+                        {() => (
+                          <box flexDirection="column">
+                            <text fg={theme.textFaint}>Recent sessions</text>
+                            <For each={recentWelcomeSessions().slice(0, dimensions().height >= 30 ? 3 : 2)}>
+                              {(item) => (
+                                <box height={1} flexDirection="row" gap={1}>
+                                  <text fg={theme.textFaint}>›</text>
+                                  <text fg={theme.textMuted}>
+                                    {truncate(item.title, Math.max(16, welcomeCardWidth() - 18))}
+                                  </text>
+                                  <box flexGrow={1} />
+                                  <text fg={theme.textFaint}>{formatSessionDate(item).slice(0, 10)}</text>
+                                </box>
+                              )}
+                            </For>
+                          </box>
+                        )}
+                      </For>
+                      <For each={one(recentWelcomeSessions().length === 0 ? true : undefined)}>
+                        {() => (
+                          <box flexDirection="column">
+                            <text fg={theme.textFaint}>Quick start</text>
+                            <text fg={theme.textMuted}>
+                              {truncate('• "Fix the failing tests and explain the root cause"', welcomeCardWidth())}
+                            </text>
+                            <For each={one(dimensions().height >= 30 ? true : undefined)}>
+                              {() => (
+                                <text fg={theme.textMuted}>
+                                  {truncate('• "Refactor this module and keep behavior unchanged"', welcomeCardWidth())}
+                                </text>
+                              )}
+                            </For>
+                          </box>
+                        )}
+                      </For>
+                    </box>
+                  )}
+                </For>
+              </box>
             </box>
           </box>
         )}

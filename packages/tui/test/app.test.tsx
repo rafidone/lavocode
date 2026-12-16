@@ -257,7 +257,7 @@ describe("App render smoke", () => {
       {
         name: "welcome",
         initial: {},
-        expected: ["Ask anything…", "shift+tab agents", "ctrl+p commands", "0.0.0-dev"],
+        expected: ["Ask anything", "tab switch mode", "ctrl+p commands", "0.0.0-dev"],
       },
       {
         name: "running",
@@ -359,8 +359,9 @@ describe("App render smoke", () => {
     try {
       await setup.flush()
       const frame = setup.captureCharFrame()
-      expect(frame).toContain("Build")
-      expect(frame).toContain("Vireonix Auto (Free)")
+      expect(frame).toContain("BUILD")
+      expect(frame).toContain("Vireonix Auto")
+      expect(frame).toContain("Free")
       expect(frame).not.toMatch(/Build · free(?![a-z])/)
       expect(frame).not.toContain("No Key")
     } finally {
@@ -370,13 +371,14 @@ describe("App render smoke", () => {
 
   test("renders clean fallback names for every built-in free model before /models loads", async () => {
     const names = [
-      ["free:vireonix-auto", "Vireonix Auto (Free)"],
-      ["free:flm-auto", "FLM Auto (Free)"],
-      ["free:apiaifree", "Apiaifree (Free)"],
+      ["free:vireonix-auto", "Vireonix Auto"],
+      ["free:flm-auto", "FLM Auto"],
+      ["free:apiaifree", "Apiaifree"],
     ] as const
     for (const [modelId, expected] of names) {
       const frame = await renderState({ status: "Ready", modelId }, 140, 36)
       expect(frame).toContain(expected)
+      expect(frame).toContain("Free")
       expect(frame).not.toContain("No Key")
       expect(frame).not.toContain("Build · free")
     }
@@ -385,7 +387,7 @@ describe("App render smoke", () => {
       140,
       36,
     )
-    expect(keyed).toContain("(Free)")
+    expect(keyed).toContain("Free")
     expect(keyed).not.toContain("Build · free")
   })
 
@@ -524,9 +526,10 @@ describe("App render smoke", () => {
     const frame = await renderState({})
     expect(frame).not.toContain("+ New session")
     expect(frame).not.toContain("Smoke test")
-    expect(frame).toContain("Build with agents, stay in flow")
-    expect(frame).toContain("█      ███")
-    expect(frame).toContain("shift+tab agents")
+    expect(frame).toContain("terminal coding agent")
+    expect(frame).toContain("╦  ╔═╗")
+    expect(frame).toContain("tab switch mode")
+    expect(frame).toContain("BUILD")
   })
 
   test("keeps bracketed and raw multi-line pastes as one prompt", async () => {
@@ -1497,6 +1500,37 @@ describe("App render smoke", () => {
     )
     expect(frame).toContain("Press Esc again to interrupt the run")
     expect(frame).toContain("working...")
+  })
+
+  test("home page renders mode, model, workspace, and keybind hints at standard and compact sizes", async () => {
+    for (const [width, height] of [
+      [120, 36],
+      [80, 24],
+    ] as const) {
+      const frame = await renderState(
+        { status: "Ready", modelId: "free:vireonix-auto", mode: "build", draft: true },
+        width,
+        height,
+      )
+      expect(frame).toContain("BUILD")
+      expect(frame).toContain("Vireonix Auto")
+      expect(frame).toContain("ctrl+p")
+      expect(frame).toContain("Ask anything")
+      expect(frame).toContain("workspace")
+      expect(frame.toLowerCase()).toContain("tab")
+      expect(frame).not.toContain("MM:SS")
+    }
+  }, 30_000)
+
+  test("home page shows Plan mode badge distinctly and preserves plan mode", async () => {
+    const frame = await renderState(
+      { status: "Ready", modelId: "free:vireonix-auto", mode: "plan", draft: true },
+      120,
+      36,
+    )
+    expect(frame).toContain("PLAN")
+    expect(frame).toContain("Vireonix Auto")
+    expect(frame).toContain("tab switch mode")
   })
 
   test("starting a draft session in plan mode sends plan mode to createSession", async () => {
