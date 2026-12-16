@@ -1338,18 +1338,30 @@ export function App(props: AppProps) {
     promptPasteExtmarkToPart.clear()
   }
 
+  const isDestroyedRenderable = (value: unknown) => {
+    const any = value as
+      | { isDestroyed?: boolean; destroyed?: boolean; editBuffer?: { isDestroyed?: boolean } }
+      | undefined
+    return Boolean(any?.isDestroyed || any?.destroyed || any?.editBuffer?.isDestroyed)
+  }
+
   const ensurePromptSyntaxStyle = () => {
+    if (!promptRef || isDestroyedRenderable(promptRef)) return
     const styles = {
       "extmark.paste": { fg: theme.inverseText, bg: theme.warning, bold: true },
     }
-    if (!promptSyntaxStyle) {
-      promptSyntaxStyle = SyntaxStyle.fromStyles(styles, renderer.nativeScene)
-    } else {
-      promptSyntaxStyle.registerStyle("extmark.paste", styles["extmark.paste"])
+    try {
+      if (!promptSyntaxStyle) {
+        promptSyntaxStyle = SyntaxStyle.fromStyles(styles, renderer.nativeScene)
+      } else {
+        promptSyntaxStyle.registerStyle("extmark.paste", styles["extmark.paste"])
+      }
+      const id = promptSyntaxStyle.getStyleId("extmark.paste")
+      if (id !== null) promptPasteStyleId = id
+      if (promptRef && !isDestroyedRenderable(promptRef)) promptRef.syntaxStyle = promptSyntaxStyle
+    } catch {
+      // The prompt buffer can be torn down during overlay/theme transitions.
     }
-    const id = promptSyntaxStyle.getStyleId("extmark.paste")
-    if (id !== null) promptPasteStyleId = id
-    if (promptRef) promptRef.syntaxStyle = promptSyntaxStyle
   }
 
   const bindPromptRef = (element: TextareaRenderable | undefined) => {
@@ -1358,7 +1370,11 @@ export function App(props: AppProps) {
     ensurePromptSyntaxStyle()
     if (promptPasteOwner !== promptRef) {
       promptPasteOwner = promptRef
-      promptPasteTypeId = promptRef.extmarks.registerType("prompt-part")
+      try {
+        promptPasteTypeId = promptRef.extmarks.registerType("prompt-part")
+      } catch {
+        promptPasteTypeId = 0
+      }
       promptPasteExtmarkToPart.clear()
     }
   }
@@ -3746,7 +3762,7 @@ export function App(props: AppProps) {
                           if (current.kind === "resume" || current.kind === "themes") clearPendingDelete()
                           if (current.kind === "themes") setOverlayIndex(0)
                         }}
-                        onSubmit={() => selectCurrentOption()}
+                        onSubmit={() => queueMicrotask(() => selectCurrentOption())}
                         onPaste={(event: PasteEvent) => {
                           handlePasteEvent(event, "overlay")
                         }}
@@ -3754,7 +3770,7 @@ export function App(props: AppProps) {
                           if (handleSwitcherKey(key)) return
                           if (key.name === "escape") {
                             key.preventDefault()
-                            closeOverlay()
+                            queueMicrotask(() => closeOverlay())
                             return
                           }
                           if (key.name === "down") {

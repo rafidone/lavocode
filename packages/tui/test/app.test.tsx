@@ -1540,6 +1540,91 @@ describe("App render smoke", () => {
     expect(frame).not.toContain("Recent sessions")
   })
 
+  test("themes overlay supports search, navigation, and selection without crashing", async () => {
+    let savedTheme: string | undefined
+    const themeClient: TuiClient = {
+      ...client,
+      getConfig: async () => defaultConfig(),
+      putConfig: async (config: Config) => {
+        savedTheme = config.theme
+        return config
+      },
+    }
+    const setup = await renderSetup({ status: "Ready", draft: true, blocks: [] }, 120, 36, themeClient)
+    try {
+      await setup.mockInput.typeText("/themes")
+      await setup.flush()
+      setup.mockInput.pressEnter()
+      await Bun.sleep(80)
+      await setup.flush()
+      let frame = setup.captureCharFrame()
+      expect(frame).toContain("▍ Themes")
+      expect(frame).toContain("lavocode-mono")
+      expect(frame).toContain("dracula")
+
+      setup.mockInput.pressArrow("down")
+      await Bun.sleep(30)
+      await setup.flush()
+      setup.mockInput.pressArrow("down")
+      await Bun.sleep(30)
+      await setup.flush()
+      setup.mockInput.pressArrow("up")
+      await Bun.sleep(30)
+      await setup.flush()
+
+      await setup.mockInput.typeText("drac")
+      await Bun.sleep(50)
+      await setup.flush()
+      frame = setup.captureCharFrame()
+      expect(frame.toLowerCase()).toContain("dracula")
+
+      setup.mockInput.pressEnter()
+      await Bun.sleep(120)
+      await setup.flush()
+      frame = setup.captureCharFrame()
+      expect(frame).not.toContain("▍ Themes")
+      expect(savedTheme).toBe("dracula")
+    } finally {
+      await setup.dispose()
+    }
+  }, 30_000)
+
+  test("themes preview cancels with escape and restores the original theme", async () => {
+    let savedTheme: string | undefined
+    const themeClient: TuiClient = {
+      ...client,
+      getConfig: async () => defaultConfig(),
+      putConfig: async (config: Config) => {
+        savedTheme = config.theme
+        return config
+      },
+    }
+    const setup = await renderSetup({ status: "Ready", draft: true, blocks: [] }, 120, 36, themeClient)
+    try {
+      await setup.mockInput.typeText("/themes")
+      await setup.flush()
+      setup.mockInput.pressEnter()
+      await Bun.sleep(80)
+      await setup.flush()
+
+      // Live preview changes the theme while the overlay input is mounted.
+      await setup.mockInput.typeText("drac")
+      await Bun.sleep(50)
+      await setup.flush()
+      expect(setup.captureCharFrame().toLowerCase()).toContain("dracula")
+
+      setup.mockInput.pressEscape()
+      await Bun.sleep(120)
+      await setup.flush()
+      const frame = setup.captureCharFrame()
+      expect(frame).not.toContain("▍ Themes")
+      expect(frame).toContain("Ask anything")
+      expect(savedTheme).toBeUndefined()
+    } finally {
+      await setup.dispose()
+    }
+  }, 30_000)
+
   test("starting a draft session in plan mode sends plan mode to createSession", async () => {
     let createInput: any
     const planClient: TuiClient = {
