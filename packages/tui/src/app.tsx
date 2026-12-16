@@ -856,6 +856,7 @@ export function App(props: AppProps) {
   const [busy, setBusy] = createSignal(props.initial?.busy ?? false)
   const [compacting, setCompacting] = createSignal(props.initial?.compacting ?? false)
   const [interrupting, setInterrupting] = createSignal(false)
+  const [interruptArmed, setInterruptArmed] = createSignal(false)
   const [frameTick, setFrameTick] = createSignal(props.initial?.frameTick ?? 0)
   const frameClock = createFrameClock((tick) => setFrameTick(tick))
   const activeGlyph = () => activeFrame(frameTick())
@@ -905,6 +906,7 @@ export function App(props: AppProps) {
   let pendingReasoningDelta = ""
   let deltaTimer: ReturnType<typeof setTimeout> | undefined
   let leaderTimer: ReturnType<typeof setTimeout> | undefined
+  let interruptArmTimer: ReturnType<typeof setTimeout> | undefined
   let reconnectTimer: ReturnType<typeof setTimeout> | undefined
   let eventController: AbortController | undefined
   let draftModelSelection = 0
@@ -1203,6 +1205,7 @@ export function App(props: AppProps) {
     currentReasoningId = undefined
     currentPhaseId = undefined
     stepCount = 0
+    disarmInterrupt(false)
   }
 
   const refreshSessions = async () => {
@@ -1532,6 +1535,7 @@ export function App(props: AppProps) {
     }
     finishPhase()
     setInterrupting(false)
+    disarmInterrupt(false)
     setBusy(false)
     setStatus(finalStatus === "error" ? "Error" : finalStatus === "interrupted" ? "Interrupted" : "Ready")
     focusPrompt()
@@ -1557,6 +1561,7 @@ export function App(props: AppProps) {
     setBlocks(nextBlocks)
     setStatus("Ready")
     setInterrupting(false)
+    disarmInterrupt(false)
     setBusy(false)
     setPromptText("")
     clearPromptPastedParts()
@@ -1825,8 +1830,13 @@ export function App(props: AppProps) {
 
   const ensureRealSession = async (): Promise<string> => {
     if (!isDraft()) return sessionId()
-    const created = await props.client.createSession({ projectPath: props.projectPath, modelId: modelId() })
+    const created = await props.client.createSession({
+      projectPath: props.projectPath,
+      modelId: modelId(),
+      mode: mode(),
+    })
     setSession(created)
+    setMode(created.mode)
     setModelId(created.modelId)
     setIsDraft(false)
     setOpenSessionIds((current) => [created.id, ...current.filter((id) => id !== created.id)])
@@ -2281,9 +2291,11 @@ export function App(props: AppProps) {
         const created = await props.client.createSession({
           projectPath: props.projectPath,
           modelId: modelId(),
-          prompt: { text: promptTextValue, agentId: general ? "general" : agentId(), modelId: modelId() },
+          mode: mode(),
+          prompt: { text: promptTextValue, agentId: general ? "general" : agentId(), modelId: modelId(), mode: mode() },
         })
         setSession(created)
+        setMode(created.mode)
         setModelId(created.modelId)
         setIsDraft(false)
         setOpenSessionIds((current) => [created.id, ...current.filter((id) => id !== created.id)])
@@ -2348,6 +2360,29 @@ export function App(props: AppProps) {
     if (leaderTimer) clearTimeout(leaderTimer)
     leaderTimer = undefined
     setLeaderArmed(false)
+  }
+
+  const disarmInterrupt = (restoreStatus = true) => {
+    if (interruptArmTimer) clearTimeout(interruptArmTimer)
+    interruptArmTimer = undefined
+    const was = interruptArmed()
+    setInterruptArmed(false)
+    if (restoreStatus && was && busy() && !interrupting()) setStatus("Working")
+  }
+
+  const armInterrupt = () => {
+    if (interruptArmTimer) clearTimeout(interruptArmTimer)
+    setInterruptArmed(true)
+    setStatus("Press Esc again to interrupt the run")
+    interruptArmTimer = setTimeout(() => {
+      interruptArmTimer = undefined
+      if (interruptArmed() && busy() && !interrupting()) {
+        setInterruptArmed(false)
+        setStatus("Working")
+      } else {
+        setInterruptArmed(false)
+      }
+    }, 3000)
   }
 
   const handleLeader = (name: string) => {
@@ -2703,6 +2738,7 @@ export function App(props: AppProps) {
   onCleanup(() => {
     eventController?.abort()
     if (leaderTimer) clearTimeout(leaderTimer)
+    if (interruptArmTimer) clearTimeout(interruptArmTimer)
     if (reconnectTimer) clearTimeout(reconnectTimer)
     if (toastTimer) clearTimeout(toastTimer)
     if (deltaTimer) clearTimeout(deltaTimer)
@@ -2834,9 +2870,18 @@ export function App(props: AppProps) {
       void toggleMode()
       return
     }
-    if (key.name === "escape") {
+    if (key.name === "escape" || key.name === "esc" || key.name === "Escape") {
       key.preventDefault()
-      void interrupt()
+      if (!busy() || isDraft()) {
+        disarmInterrupt(false)
+        return
+      }
+      if (interruptArmed()) {
+        disarmInterrupt(false)
+        void interrupt()
+        return
+      }
+      armInterrupt()
       return
     }
     const promptValue = promptRef?.plainText ?? ""

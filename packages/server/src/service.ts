@@ -303,13 +303,15 @@ export async function startService(options: ServiceOptions = {}): Promise<Lavoco
       const input = CreateSessionInput.parse(await readJson(request))
       await ensureDirectory(resolve(input.projectPath))
       const modelId = input.modelId ?? input.prompt?.modelId ?? config.defaultModel
-      const session = store.createSession(resolve(input.projectPath), { modelId })
+      const mode = input.mode ?? input.prompt?.mode
+      const session = store.createSession(resolve(input.projectPath), { modelId, mode })
       if (input.prompt) {
         const prompt: PromptInput = {
           ...input.prompt,
           sessionId: session.id,
           projectPath: resolve(input.prompt.projectPath ?? input.projectPath),
           modelId,
+          ...(mode ? { mode } : {}),
         }
         store.enqueue(newId("inb"), session.id, "prompt", prompt)
         void runner.run(session.id, prompt as RunInput).catch((error) => {

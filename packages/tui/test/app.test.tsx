@@ -1466,4 +1466,71 @@ describe("App render smoke", () => {
       await setup.dispose()
     }
   }, 30_000)
+
+  test("first Esc warns during active run and second Esc interrupts", async () => {
+    let interruptCalls = 0
+    const interruptClient: TuiClient = {
+      ...client,
+      interrupt: async () => {
+        interruptCalls++
+        return { ok: true }
+      },
+    }
+    const setup = await renderSetup(
+      {
+        status: "Working",
+        busy: true,
+        blocks: [
+          { id: "a1", kind: "assistant", title: "Lavocode", text: "working...", status: "streaming", startedAt: 1 },
+        ],
+      },
+      120,
+      30,
+      interruptClient,
+    )
+    try {
+      setup.mockInput.pressKeys(["\x1b"])
+      await Bun.sleep(20)
+      await setup.flush()
+      const frame = setup.captureCharFrame()
+      expect(interruptCalls).toBe(0)
+      expect(frame).toContain("Press Esc again to interrupt the run")
+
+      setup.mockInput.pressKeys(["\x1b"])
+      await Bun.sleep(20)
+      await setup.flush()
+      expect(interruptCalls).toBe(1)
+    } finally {
+      await setup.dispose()
+    }
+  }, 30_000)
+
+  test("starting a draft session in plan mode sends plan mode to createSession", async () => {
+    let createInput: any
+    const planClient: TuiClient = {
+      ...client,
+      createSession: async (input: any) => {
+        createInput = input
+        return { ...session, id: "session-plan", mode: "plan", status: "running", title: "Plan session" }
+      },
+      prompt: async () => ({ ...session, id: "session-plan", mode: "plan" }),
+    }
+    const setup = await renderSetup({ status: "Ready", mode: "plan", draft: true, blocks: [] }, 120, 30, planClient)
+    try {
+      await setup.mockInput.typeText("make a plan")
+      await setup.flush()
+      setup.mockInput.pressEnter()
+      for (let i = 0; i < 40; i++) {
+        await Bun.sleep(25)
+        await setup.flush()
+        if (createInput) break
+      }
+      expect(createInput).toBeDefined()
+      expect(createInput.mode).toBe("plan")
+      expect(createInput.prompt?.mode).toBe("plan")
+      expect(createInput.prompt?.text).toBe("make a plan")
+    } finally {
+      await setup.dispose()
+    }
+  }, 30_000)
 })

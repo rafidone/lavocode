@@ -16,6 +16,7 @@ import {
 const CreateSessionInputSchema = z.object({
   projectPath: z.string(),
   modelId: z.string().optional(),
+  mode: Mode.optional(),
   prompt: PromptInput.omit({ sessionId: true }).partial({ projectPath: true }).optional(),
 })
 export const CreateSessionInput = CreateSessionInputSchema
