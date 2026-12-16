@@ -2870,7 +2870,15 @@ export function App(props: AppProps) {
       void toggleMode()
       return
     }
-    if (key.name === "escape" || key.name === "esc" || key.name === "Escape") {
+    const keyAny = key as { name?: string; sequence?: string; ctrl?: boolean }
+    const isEsc =
+      keyAny.name === "escape" ||
+      keyAny.name === "esc" ||
+      keyAny.name === "Escape" ||
+      keyAny.sequence === "\x1b" ||
+      keyAny.sequence === "\u001b" ||
+      (keyAny.ctrl && keyAny.name === "[")
+    if (isEsc) {
       key.preventDefault()
       if (!busy() || isDraft()) {
         disarmInterrupt(false)
