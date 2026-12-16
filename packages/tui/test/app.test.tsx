@@ -1514,11 +1514,15 @@ describe("App render smoke", () => {
       )
       expect(frame).toContain("BUILD")
       expect(frame).toContain("Vireonix Auto")
+      expect(frame).toContain("Free")
       expect(frame).toContain("ctrl+p")
+      expect(frame).toContain("/models")
       expect(frame).toContain("Ask anything")
       expect(frame).toContain("workspace")
       expect(frame.toLowerCase()).toContain("tab")
+      expect(frame).not.toContain("Recent sessions")
       expect(frame).not.toContain("MM:SS")
+      if (width >= 96) expect(frame).toContain("/connect")
     }
   }, 30_000)
 
@@ -1530,7 +1534,10 @@ describe("App render smoke", () => {
     )
     expect(frame).toContain("PLAN")
     expect(frame).toContain("Vireonix Auto")
-    expect(frame).toContain("tab switch mode")
+    expect(frame).toContain("Free")
+    expect(frame).toContain("tab")
+    expect(frame).toContain("switch mode")
+    expect(frame).not.toContain("Recent sessions")
   })
 
   test("starting a draft session in plan mode sends plan mode to createSession", async () => {

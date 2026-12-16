@@ -1049,11 +1049,6 @@ export function App(props: AppProps) {
     return Math.max(isWelcome() ? 1 : 2, Math.min(max, lines))
   })
   const branchName = createMemo(() => gitBranch(props.projectPath))
-  const recentWelcomeSessions = createMemo(() =>
-    sessionsCache()
-      .filter((item) => item.projectId && item.id !== sessionId())
-      .slice(0, 3),
-  )
   const welcomeTopSpacer = createMemo(() => {
     const h = dimensions().height
     const compact = h < 28
@@ -3067,18 +3062,32 @@ export function App(props: AppProps) {
     const modeLabel = () => (mode() === "plan" ? " PLAN " : " BUILD ")
     const modelLabel = () => {
       const name = modelName(modelId())
-      return name.includes("(Free)") ? name.replace(" (Free)", " · Free") : name
+      return name.includes("(Free)") ? name.replace(" (Free)", "") : name
     }
+    const modelIsFree = () => modelName(modelId()).includes("(Free)") || modelId().startsWith("free:")
     const topRule = () => "─".repeat(Math.max(4, width() - 2))
     const bottomRule = () => "─".repeat(Math.max(4, width() - 2))
 
-    const hintBar = () => {
-      if (!composerProps.welcome) return undefined
-      const items =
-        dimensions().width >= 78
-          ? ["tab switch mode", "ctrl+p commands", "@ files", "/models", "/connect"]
-          : ["tab mode", "ctrl+p commands", "@ files", "/models"]
-      return items.join("  ·  ")
+    const hintItems = () => {
+      if (!composerProps.welcome) return [] as Array<{ key: string; label?: string }>
+      if (dimensions().width >= 96) {
+        return [
+          { key: "tab", label: "switch mode" },
+          { key: "ctrl+p", label: "commands" },
+          { key: "@", label: "files" },
+          { key: "/models" },
+          { key: "/connect" },
+        ]
+      }
+      if (dimensions().width >= 78) {
+        return [
+          { key: "tab", label: "mode" },
+          { key: "ctrl+p", label: "commands" },
+          { key: "@", label: "files" },
+          { key: "/models" },
+        ]
+      }
+      return [{ key: "tab", label: "mode" }, { key: "ctrl+p", label: "cmds" }, { key: "/models" }, { key: "/connect" }]
     }
 
     return (
@@ -3091,12 +3100,15 @@ export function App(props: AppProps) {
         <box flexDirection="row">
           <text fg={theme.borderStrong}>│</text>
           <text fg={theme.background}> </text>
-          <box flexDirection="row" gap={1} flexGrow={1}>
+          <box flexDirection="row" gap={1} flexGrow={1} alignItems="center">
             <text fg={modeAccent()} attributes={TextAttributes.BOLD}>
               {modeLabel()}
             </text>
             <text fg={theme.textFaint}>│</text>
-            <text fg={theme.textMuted}>{truncate(modelLabel(), Math.max(10, inner() - 18))}</text>
+            <text fg="#ffffff" attributes={TextAttributes.BOLD}>
+              {truncate(modelLabel(), Math.max(10, inner() - 24))}
+            </text>
+            <For each={one(modelIsFree() ? true : undefined)}>{() => <text fg={theme.success}>Free</text>}</For>
           </box>
           <text fg={theme.background}> </text>
           <text fg={theme.borderStrong}>│</text>
@@ -3172,15 +3184,34 @@ export function App(props: AppProps) {
         <box height={1} flexDirection="row">
           <text fg={theme.borderStrong}>│</text>
           <text fg={theme.background}> </text>
-          <For each={one(composerProps.welcome ? hintBar() : undefined)}>
-            {(hint) => <text fg={theme.textFaint}>{truncate(hint, inner())}</text>}
+          <For each={one(composerProps.welcome ? true : undefined)}>
+            {() => (
+              <box flexDirection="row" gap={0}>
+                <For each={hintItems()}>
+                  {(item, index) => (
+                    <box flexDirection="row" gap={0}>
+                      <For each={one(index() > 0 ? true : undefined)}>
+                        {() => <text fg={theme.textFaint}>{"  ·  "}</text>}
+                      </For>
+                      <text fg="#ffffff" attributes={TextAttributes.BOLD}>
+                        {item.key}
+                      </text>
+                      <For each={one(item.label)}>{(label) => <text fg={theme.textMuted}>{` ${label}`}</text>}</For>
+                    </box>
+                  )}
+                </For>
+              </box>
+            )}
           </For>
           <For each={one(composerProps.welcome ? undefined : true)}>
             {() => (
               <box flexDirection="row" gap={1}>
                 <text fg={theme.textFaint}>{`${compactCount(contextTokens())} (${contextPercent()}%)`}</text>
                 <text fg={theme.textFaint}>·</text>
-                <text fg={theme.textMuted}>ctrl+p commands</text>
+                <text fg="#ffffff" attributes={TextAttributes.BOLD}>
+                  ctrl+p
+                </text>
+                <text fg={theme.textMuted}>commands</text>
                 <For each={one(promptText().startsWith("!") ? true : undefined)}>
                   {() => <text fg={theme.warning}>· shell</text>}
                 </For>
@@ -3402,24 +3433,24 @@ export function App(props: AppProps) {
             <box height={welcomeTopSpacer()} />
             <box flexDirection="column" alignItems="center">
               <For each={dimensions().width >= 60 ? WORDMARK : WORDMARK_COMPACT}>
-                {(line) => <text fg={theme.greeting}>{line}</text>}
+                {(line) => <text fg="#ffffff">{line}</text>}
               </For>
             </box>
             <box height={1} />
             <box height={1} flexDirection="row" justifyContent="center" gap={1}>
               <text fg={theme.textMuted}>terminal coding agent</text>
               <text fg={theme.textFaint}>·</text>
-              <text fg={theme.accent}>v{VERSION}</text>
+              <text fg={theme.textMuted}>v{VERSION}</text>
             </box>
-            <box height={1} />
+            <box height={2} />
             <box width="100%" flexShrink={0} flexDirection="row" justifyContent="center">
               <For each={one(overlay() ? undefined : true)}>{() => <Composer welcome />}</For>
             </box>
             <box height={1} />
             <box width="100%" flexShrink={0} flexDirection="row" justifyContent="center">
-              <box width={welcomeCardWidth()} flexDirection="column" gap={0}>
-                <box height={1} flexDirection="row" gap={1}>
-                  <text fg={theme.textMuted}>
+              <box width={welcomeCardWidth()} flexDirection="column">
+                <box height={1} flexDirection="row" gap={1} paddingLeft={1} paddingRight={1}>
+                  <text fg="#ffffff" attributes={TextAttributes.BOLD}>
                     {truncate(projectName(props.projectPath), Math.max(8, Math.floor(welcomeCardWidth() * 0.35)))}
                   </text>
                   <For each={one(branchName())}>
@@ -3441,48 +3472,6 @@ export function App(props: AppProps) {
                     )}
                   </For>
                 </box>
-                <For each={one(dimensions().height >= 26 ? true : undefined)}>
-                  {() => (
-                    <box flexDirection="column" gap={0} paddingTop={1}>
-                      <For each={one(recentWelcomeSessions().length > 0 ? true : undefined)}>
-                        {() => (
-                          <box flexDirection="column">
-                            <text fg={theme.textFaint}>Recent sessions</text>
-                            <For each={recentWelcomeSessions().slice(0, dimensions().height >= 30 ? 3 : 2)}>
-                              {(item) => (
-                                <box height={1} flexDirection="row" gap={1}>
-                                  <text fg={theme.textFaint}>›</text>
-                                  <text fg={theme.textMuted}>
-                                    {truncate(item.title, Math.max(16, welcomeCardWidth() - 18))}
-                                  </text>
-                                  <box flexGrow={1} />
-                                  <text fg={theme.textFaint}>{formatSessionDate(item).slice(0, 10)}</text>
-                                </box>
-                              )}
-                            </For>
-                          </box>
-                        )}
-                      </For>
-                      <For each={one(recentWelcomeSessions().length === 0 ? true : undefined)}>
-                        {() => (
-                          <box flexDirection="column">
-                            <text fg={theme.textFaint}>Quick start</text>
-                            <text fg={theme.textMuted}>
-                              {truncate('• "Fix the failing tests and explain the root cause"', welcomeCardWidth())}
-                            </text>
-                            <For each={one(dimensions().height >= 30 ? true : undefined)}>
-                              {() => (
-                                <text fg={theme.textMuted}>
-                                  {truncate('• "Refactor this module and keep behavior unchanged"', welcomeCardWidth())}
-                                </text>
-                              )}
-                            </For>
-                          </box>
-                        )}
-                      </For>
-                    </box>
-                  )}
-                </For>
               </box>
             </box>
           </box>
