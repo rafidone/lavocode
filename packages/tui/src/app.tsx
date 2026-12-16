@@ -2374,6 +2374,7 @@ export function App(props: AppProps) {
     if (interruptArmTimer) clearTimeout(interruptArmTimer)
     setInterruptArmed(true)
     setStatus("Press Esc again to interrupt the run")
+    systemBlock("Press Esc again to interrupt the run.", "info")
     interruptArmTimer = setTimeout(() => {
       interruptArmTimer = undefined
       if (interruptArmed() && busy() && !interrupting()) {

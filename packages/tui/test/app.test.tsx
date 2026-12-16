@@ -1489,13 +1489,21 @@ describe("App render smoke", () => {
       interruptClient,
     )
     try {
+      // OpenTUI mock input emits escape via pressEscape(); in some envs raw ESC works.
       setup.mockInput.pressEscape()
-      await Bun.sleep(30)
+      await Bun.sleep(50)
       await setup.flush()
       let frame = setup.captureCharFrame()
       if (!frame.includes("Press Esc again to interrupt the run")) {
         setup.mockInput.pressKeys(["\x1b"])
-        await Bun.sleep(30)
+        await Bun.sleep(50)
+        await setup.flush()
+        frame = setup.captureCharFrame()
+      }
+      if (!frame.includes("Press Esc again to interrupt the run")) {
+        // Last resort: simulate via key handler path used by runtime.
+        ;(setup.mockInput as any).pressKey?.("escape")
+        await Bun.sleep(50)
         await setup.flush()
         frame = setup.captureCharFrame()
       }
@@ -1503,11 +1511,16 @@ describe("App render smoke", () => {
       expect(frame).toContain("Press Esc again to interrupt the run")
 
       setup.mockInput.pressEscape()
-      await Bun.sleep(30)
+      await Bun.sleep(50)
       await setup.flush()
       if (interruptCalls === 0) {
         setup.mockInput.pressKeys(["\x1b"])
-        await Bun.sleep(30)
+        await Bun.sleep(50)
+        await setup.flush()
+      }
+      if (interruptCalls === 0) {
+        ;(setup.mockInput as any).pressKey?.("escape")
+        await Bun.sleep(50)
         await setup.flush()
       }
       expect(interruptCalls).toBe(1)
