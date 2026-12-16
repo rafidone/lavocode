@@ -151,6 +151,16 @@ export type AppInitialState = {
   draft?: boolean
 }
 
+export function nextInterruptEscAction(state: {
+  busy: boolean
+  isDraft: boolean
+  armed: boolean
+}): "none" | "arm" | "interrupt" {
+  if (!state.busy || state.isDraft) return "none"
+  if (state.armed) return "interrupt"
+  return "arm"
+}
+
 export type AppProps = {
   client: TuiClient
   session: Session
@@ -2881,11 +2891,12 @@ export function App(props: AppProps) {
       (keyAny.ctrl && keyAny.name === "[")
     if (isEsc) {
       key.preventDefault()
-      if (!busy() || isDraft()) {
+      const action = nextInterruptEscAction({ busy: busy(), isDraft: isDraft(), armed: interruptArmed() })
+      if (action === "none") {
         disarmInterrupt(false)
         return
       }
-      if (interruptArmed()) {
+      if (action === "interrupt") {
         disarmInterrupt(false)
         void interrupt()
         return

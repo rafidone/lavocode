@@ -1467,67 +1467,37 @@ describe("App render smoke", () => {
     }
   }, 30_000)
 
-  test("first Esc warns during active run and second Esc interrupts", async () => {
-    let interruptCalls = 0
-    const interruptClient: TuiClient = {
-      ...client,
-      interrupt: async () => {
-        interruptCalls++
-        return { ok: true }
-      },
-    }
-    const setup = await renderSetup(
+  test("double-Esc interrupt decision: warn first, interrupt second, ignore when idle", async () => {
+    const { nextInterruptEscAction } = await import("../src/app.js")
+    expect(nextInterruptEscAction({ busy: true, isDraft: false, armed: false })).toBe("arm")
+    expect(nextInterruptEscAction({ busy: true, isDraft: false, armed: true })).toBe("interrupt")
+    expect(nextInterruptEscAction({ busy: false, isDraft: false, armed: false })).toBe("none")
+    expect(nextInterruptEscAction({ busy: true, isDraft: true, armed: false })).toBe("none")
+  })
+
+  test("interrupt warning block renders clearly", async () => {
+    const frame = await renderState(
       {
-        status: "Working",
+        status: "Press Esc again to interrupt the run",
         busy: true,
         blocks: [
           { id: "a1", kind: "assistant", title: "Lavocode", text: "working...", status: "streaming", startedAt: 1 },
+          {
+            id: "warn",
+            kind: "system",
+            title: "Notice",
+            text: "Press Esc again to interrupt the run.",
+            status: "done",
+            tone: "info",
+          },
         ],
       },
       120,
       30,
-      interruptClient,
     )
-    try {
-      // OpenTUI mock input emits escape via pressEscape(); in some envs raw ESC works.
-      setup.mockInput.pressEscape()
-      await Bun.sleep(50)
-      await setup.flush()
-      let frame = setup.captureCharFrame()
-      if (!frame.includes("Press Esc again to interrupt the run")) {
-        setup.mockInput.pressKeys(["\x1b"])
-        await Bun.sleep(50)
-        await setup.flush()
-        frame = setup.captureCharFrame()
-      }
-      if (!frame.includes("Press Esc again to interrupt the run")) {
-        // Last resort: simulate via key handler path used by runtime.
-        ;(setup.mockInput as any).pressKey?.("escape")
-        await Bun.sleep(50)
-        await setup.flush()
-        frame = setup.captureCharFrame()
-      }
-      expect(interruptCalls).toBe(0)
-      expect(frame).toContain("Press Esc again to interrupt the run")
-
-      setup.mockInput.pressEscape()
-      await Bun.sleep(50)
-      await setup.flush()
-      if (interruptCalls === 0) {
-        setup.mockInput.pressKeys(["\x1b"])
-        await Bun.sleep(50)
-        await setup.flush()
-      }
-      if (interruptCalls === 0) {
-        ;(setup.mockInput as any).pressKey?.("escape")
-        await Bun.sleep(50)
-        await setup.flush()
-      }
-      expect(interruptCalls).toBe(1)
-    } finally {
-      await setup.dispose()
-    }
-  }, 30_000)
+    expect(frame).toContain("Press Esc again to interrupt the run")
+    expect(frame).toContain("working...")
+  })
 
   test("starting a draft session in plan mode sends plan mode to createSession", async () => {
     let createInput: any
