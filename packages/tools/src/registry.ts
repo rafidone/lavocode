@@ -1,3 +1,4 @@
+import { isBlockedToolCall, redactForOutput, SAFETY_TOOL_REFUSAL } from "@lavocode/core"
 import type { ToolCall, ToolId } from "@lavocode/schema"
 import { newId } from "@lavocode/schema"
 import { z } from "zod"
@@ -63,13 +64,18 @@ export async function executeTool(
     createdAt: Date.now(),
     finishedAt: null,
   }
+  if (isBlockedToolCall(tool.id, rawArgs, ctx.root)) {
+    ctx.store.addToolCall({ ...call, status: "denied" })
+    ctx.store.finishToolCall(call.id, "denied", SAFETY_TOOL_REFUSAL)
+    return { call: { ...call, status: "denied" }, result: SAFETY_TOOL_REFUSAL, ok: false }
+  }
   let input: unknown
   let pattern: string
   try {
     input = tool.schema.parse(rawArgs)
     pattern = tool.pattern(input, ctx)
   } catch (error) {
-    const message = error instanceof Error ? error.message : String(error)
+    const message = redactForOutput(error instanceof Error ? error.message : String(error))
     ctx.store.addToolCall(call)
     ctx.store.finishToolCall(call.id, "error", message)
     return { call: { ...call, status: "error" }, result: message, ok: false }
@@ -87,11 +93,11 @@ export async function executeTool(
   }
   ctx.store.addToolCall(call)
   try {
-    const result = await tool.execute(input, ctx)
+    const result = redactForOutput(await tool.execute(input, ctx))
     ctx.store.finishToolCall(call.id, "completed", result)
     return { call: { ...call, status: "completed" }, result, ok: true }
   } catch (error) {
-    const message = error instanceof Error ? error.message : String(error)
+    const message = redactForOutput(error instanceof Error ? error.message : String(error))
     ctx.store.finishToolCall(call.id, "error", message)
     return { call: { ...call, status: "error" }, result: message, ok: false }
   }

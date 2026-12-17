@@ -322,6 +322,40 @@ describe("App render smoke", () => {
     }
   }, 30_000)
 
+  test("renders safety refusals cleanly without private paths or secrets", async () => {
+    const frame = await renderState(
+      {
+        status: "Ready",
+        blocks: [
+          {
+            id: "safety-sensitive",
+            kind: "system",
+            title: "Blocked",
+            text: "I can’t help with that. I don’t disclose personal information, credentials, secrets, private keys, or private machine details.",
+            status: "done",
+            tone: "info",
+          },
+          {
+            id: "safety-self",
+            kind: "system",
+            title: "Blocked",
+            text: "I can’t modify Lavocode itself, including its source, repository, configuration, binaries, or packages. I can help with changes in your own project.",
+            status: "done",
+            tone: "info",
+          },
+        ],
+      },
+      140,
+      40,
+    )
+    expect(frame).toContain("Blocked")
+    expect(frame).toContain("don’t disclose personal information")
+    expect(frame).toContain("can’t modify Lavocode itself")
+    expect(frame).not.toContain("/home/")
+    expect(frame).not.toContain("/Users/")
+    expect(frame).not.toMatch(/sk-[A-Za-z0-9_-]{8,}/)
+  })
+
   test("renders error status mark for failed assistant runs", async () => {
     const frame = await renderState(
       {

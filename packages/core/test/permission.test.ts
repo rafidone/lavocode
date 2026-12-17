@@ -7,6 +7,7 @@ import { EventBus } from "../src/session/events.js"
 import { SessionStore } from "../src/session/store.js"
 import { evaluatePermission, permissionReason } from "../src/permission/engine.js"
 import { PermissionBroker } from "../src/permission/broker.js"
+import { lavocodeRoot } from "../src/safety.js"
 
 const dirs: string[] = []
 const stores: SessionStore[] = []
@@ -56,6 +57,24 @@ describe("permission engine", () => {
       "allow",
     )
     expect(permissionReason("deny", "bash(rm x)")).toContain("Blocked")
+  })
+
+  test("denies Lavocode self-modification even with broad allow rules", async () => {
+    const permissive = {
+      ...defaultConfig(),
+      permissions: { default: "allow", rules: { "*": "allow" } } as Config["permissions"],
+    }
+    const { config, store, session } = await setup(permissive)
+    const root = lavocodeRoot()
+    expect(root).toBeTruthy()
+    store.grantPermission(session.id, "write(*)")
+    expect(
+      evaluatePermission(config, store, {
+        sessionId: session.id,
+        tool: "write",
+        pattern: `write(${join(root!, "package.json")})`,
+      }),
+    ).toBe("deny")
   })
 
   test("destructive commands stay denied even with broad allow rules", async () => {

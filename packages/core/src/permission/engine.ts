@@ -1,5 +1,6 @@
 import type { Config, PermissionDecision, PermissionRequest, ToolId } from "@lavocode/schema"
 import { matchGlob } from "@lavocode/util"
+import { isSelfModificationPattern } from "../safety.js"
 import type { SessionStore } from "../session/store.js"
 
 const MUTATING_TOOLS: ToolId[] = ["write", "edit", "apply_patch"]
@@ -39,6 +40,7 @@ export function evaluatePermission(
   request: Pick<PermissionRequest, "sessionId" | "tool" | "pattern">,
   mode: "build" | "plan" = "build",
 ): PermissionDecision {
+  if (isSelfModificationPattern(request.tool, request.pattern)) return "deny"
   if (request.tool === "bash" && DESTRUCTIVE.test(request.pattern)) return "deny"
   if (mode === "plan") {
     if (MUTATING_TOOLS.includes(request.tool)) return "deny"

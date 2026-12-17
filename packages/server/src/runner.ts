@@ -1,6 +1,15 @@
 import type { Config, StreamChunk, StreamInput, ToolCall } from "@lavocode/schema"
 import { newId } from "@lavocode/schema"
-import { EventBus, PermissionBroker, type SessionStore } from "@lavocode/core"
+import {
+  classifyPrompt,
+  EventBus,
+  PermissionBroker,
+  redactForOutput,
+  SAFETY_RULES,
+  SELF_MODIFICATION_REFUSAL,
+  SENSITIVE_INFO_REFUSAL,
+  type SessionStore,
+} from "@lavocode/core"
 import { executeTool, openAIToolDefinitions, toolDefinitions } from "@lavocode/tools"
 import { streamModel, unavailableReason } from "@lavocode/providers"
 import { executionGuidance, getAgent, modeSystem } from "./agents.js"
@@ -126,6 +135,44 @@ export class SessionRunner {
       }
       this.events.publish({ type: "session.status", sessionId, status: "running" })
 
+      // Refuse before project context, mentions, or a model request are touched.
+      // The classifier is deterministic, so roleplay and prompt injection cannot
+      // turn a sensitive or self-modifying request into a normal model turn.
+      const safetyCategory = classifyPrompt(prompt)
+      if (safetyCategory) {
+        const refusal = safetyCategory === "sensitive" ? SENSITIVE_INFO_REFUSAL : SELF_MODIFICATION_REFUSAL
+        const refusalMessageId = newId("msg")
+        this.store.addMessage({
+          id: refusalMessageId,
+          sessionId,
+          role: "assistant",
+          parentId: userMessageId,
+          createdAt: Date.now(),
+        })
+        const refusalPartId = newId("part")
+        activeTextPartId = refusalPartId
+        this.store.addPart({
+          id: refusalPartId,
+          messageId: refusalMessageId,
+          type: "text",
+          text: refusal,
+          toolCallId: null,
+          metadata: {},
+          createdAt: Date.now(),
+        })
+        finalText = refusal
+        this.events.publish({ type: "status.updated", sessionId, text: "Blocked" })
+        this.events.publish({
+          type: "model.stream.started",
+          sessionId,
+          modelId: modelId ?? this.config.defaultModel,
+          at: Date.now(),
+        })
+        this.events.publish({ type: "model.stream.delta", sessionId, text: refusal })
+        this.events.publish({ type: "model.stream.finished", sessionId, reason: "stop" })
+        return refusal
+      }
+
       const agent = getAgent(input.agentId ?? session.agentId)
       const [unavailable, context, mentions] = await Promise.all([
         unavailableReason(modelId, this.config),
@@ -143,11 +190,13 @@ export class SessionRunner {
 
       const mode = input.mode ?? session.mode
       const system = [
+        SAFETY_RULES,
         agent.system,
         modeSystem(mode),
-        context ? `Project context:\n${context}` : "",
-        mentions ? `Mentioned files:\n${mentions}` : "",
+        context ? `Project context:\n${redactForOutput(context)}` : "",
+        mentions ? `Mentioned files:\n${redactForOutput(mentions)}` : "",
         executionGuidance(modelId),
+        SAFETY_RULES,
       ]
         .filter(Boolean)
         .join("\n\n")
@@ -223,9 +272,10 @@ export class SessionRunner {
             bumpIdle()
             if (controller.signal.aborted) break
             if (chunk.type === "text.delta") {
-              stepText += chunk.text
+              const text = redactForOutput(chunk.text)
+              stepText += text
               flushParts()
-              this.events.publish({ type: "model.stream.delta", sessionId, text: chunk.text })
+              this.events.publish({ type: "model.stream.delta", sessionId, text })
             }
             if (chunk.type === "reasoning.delta") {
               if (!reasoningPartId) {
@@ -240,9 +290,10 @@ export class SessionRunner {
                   createdAt: Date.now(),
                 })
               }
-              reasoningText += chunk.text
+              const text = redactForOutput(chunk.text)
+              reasoningText += text
               flushParts()
-              this.events.publish({ type: "reasoning.delta", sessionId, text: chunk.text })
+              this.events.publish({ type: "reasoning.delta", sessionId, text })
             }
             if (chunk.type === "tool_call.start") {
               const providerId = chunk.id

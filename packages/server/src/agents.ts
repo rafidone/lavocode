@@ -1,3 +1,4 @@
+import { SAFETY_RULES } from "@lavocode/core"
 import type { Mode } from "@lavocode/schema"
 
 export type AgentDefinition = {
@@ -7,7 +8,9 @@ export type AgentDefinition = {
   system: string
 }
 
-const RULES = `Answer conversational prompts directly and only call tools when the request needs file, shell, or project access. Work in small verifiable steps. Prefer reading before editing. Never invent file paths or APIs. Report exact paths and commands when relevant.`
+const RULES = `${SAFETY_RULES}
+
+Answer conversational prompts directly and only call tools when the request needs file, shell, or project access. Work in small verifiable steps. Prefer reading before editing. Never invent file paths or APIs. Report exact paths and commands when relevant.`
 
 export const AGENTS: Record<string, AgentDefinition> = {
   build: {
