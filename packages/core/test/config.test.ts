@@ -196,7 +196,7 @@ describe("config loader", () => {
   test("preserves a saved OpenRouter default when the key comes from the environment", async () => {
     const { loadConfig, paths } = await loadFresh()
     const original = process.env.OPENROUTER_API_KEY
-    process.env.OPENROUTER_API_KEY = "sk-or-env-test"
+    process.env.OPENROUTER_API_KEY = "sk-fixture-env-test"
     try {
       await writeFile(
         paths.config,

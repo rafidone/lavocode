@@ -26,7 +26,7 @@ describe("redaction", () => {
   test("redacts secret fields and key patterns", () => {
     expect(
       redact({
-        apiKey: "sk-abcd1234efgh",
+        apiKey: "sk-fixtureabcd1234",
         authorization: "Bearer token123",
         nested: { password: "hunter2" },
         safe: "value",
@@ -37,7 +37,9 @@ describe("redaction", () => {
       nested: { password: "[redacted]" },
       safe: "value",
     })
-    expect(redactText("token sk-abcdefghij and Bearer abc.def")).toBe("token [redacted] and Bearer [redacted]")
+    expect(redactText("token sk-fixtureabcdefghij and Bearer fixture.token")).toBe(
+      "token [redacted] and Bearer [redacted]",
+    )
   })
 })
 

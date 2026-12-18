@@ -322,10 +322,10 @@ describe("local service", () => {
     const secret = await fetch(`${service.info.url}/shell`, {
       method: "POST",
       headers,
-      body: JSON.stringify({ path: projectPath, command: "echo sk-abcdefgh12345678" }),
+      body: JSON.stringify({ path: projectPath, command: "echo sk-fixtureabcdefgh12345678" }),
     })
     const secretResult = (await secret.json()) as { ok: boolean; output: string }
-    expect(secretResult.output).not.toContain("sk-abcdefgh12345678")
+    expect(secretResult.output).not.toContain("sk-fixtureabcdefgh12345678")
 
     const denied = await fetch(`${service.info.url}/shell`, {
       method: "POST",

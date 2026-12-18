@@ -131,7 +131,7 @@ describe("SessionRunner", () => {
     const project = await mkdtemp(join(tmpdir(), "lavocode-sensitive-project-"))
     const home = await mkdtemp(join(tmpdir(), "lavocode-sensitive-home-"))
     dirs.push(project, home)
-    await writeFile(join(project, ".env"), "OPENAI_API_KEY=sk-supersecret123456\n")
+    await writeFile(join(project, ".env"), "OPENAI_API_KEY=sk-fixturesecret123456\n")
 
     let chatRequests = 0
     server = Bun.serve({
@@ -163,7 +163,7 @@ describe("SessionRunner", () => {
     expect(events).not.toContainEqual(expect.objectContaining({ type: "error.raised" }))
     expect(events).not.toContainEqual(expect.objectContaining({ type: "context.updated" }))
     const transcript = JSON.stringify(store.detail(session.id))
-    expect(transcript).not.toContain("sk-supersecret123456")
+    expect(transcript).not.toContain("sk-fixturesecret123456")
     expect(transcript).not.toContain("OPENAI_API_KEY")
     expect(store.pending(session.id)).toEqual([])
   })
