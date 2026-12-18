@@ -257,7 +257,7 @@ describe("App render smoke", () => {
       {
         name: "welcome",
         initial: {},
-        expected: ["Ask anything", "tab switch mode", "ctrl+p commands", "0.0.0-dev"],
+        expected: ["Ask anything", "tab switch mode", "ctrl+p commands", "1.4.5"],
       },
       {
         name: "running",

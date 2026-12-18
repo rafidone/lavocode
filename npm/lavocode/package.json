@@ -1,6 +1,6 @@
 {
   "name": "lavocode",
-  "version": "0.0.0-dev",
+  "version": "1.4.5",
   "description": "The monochrome terminal AI coding agent.",
   "license": "MIT",
   "repository": {
@@ -20,10 +20,10 @@
     "LICENSE"
   ],
   "optionalDependencies": {
-    "lavocode-linux-x64": "0.0.0-dev",
-    "lavocode-linux-arm64": "0.0.0-dev",
-    "lavocode-darwin-x64": "0.0.0-dev",
-    "lavocode-darwin-arm64": "0.0.0-dev",
-    "lavocode-windows-x64": "0.0.0-dev"
+    "lavocode-linux-x64": "1.4.5",
+    "lavocode-linux-arm64": "1.4.5",
+    "lavocode-darwin-x64": "1.4.5",
+    "lavocode-darwin-arm64": "1.4.5",
+    "lavocode-windows-x64": "1.4.5"
   }
 }

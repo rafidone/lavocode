@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Lavocode API",
-    "version": "0.0.0-dev"
+    "version": "1.4.5"
   },
   "paths": {
     "/health": {
@@ -316,6 +316,13 @@
                   },
                   "modelId": {
                     "type": "string"
+                  },
+                  "mode": {
+                    "type": "string",
+                    "enum": [
+                      "build",
+                      "plan"
+                    ]
                   },
                   "prompt": {
                     "type": "object",

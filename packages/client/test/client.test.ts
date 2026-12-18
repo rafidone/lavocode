@@ -17,12 +17,12 @@ describe("LavocodeClient", () => {
     mockFetch((url, init) => {
       expect(url).toBe("http://127.0.0.1:1234/health")
       expect(init?.headers).toMatchObject({ authorization: "Bearer test-token" })
-      return new Response(JSON.stringify({ ok: true, version: "0.0.0-dev" }), {
+      return new Response(JSON.stringify({ ok: true, version: "1.4.5" }), {
         headers: { "content-type": "application/json" },
       })
     })
     const client = new LavocodeClient("http://127.0.0.1:1234", "test-token")
-    expect(await client.health()).toEqual({ ok: true, version: "0.0.0-dev" })
+    expect(await client.health()).toEqual({ ok: true, version: "1.4.5" })
   })
 
   test("surfaces non-ok responses as ApiError", async () => {

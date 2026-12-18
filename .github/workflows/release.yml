@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: "Version to release (for example 0.1.0)"
+        description: "Version to release (for example 1.4.5)"
         required: true
         type: string
 
@@ -55,10 +55,6 @@ jobs:
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: "1.4.5"
-      - uses: actions/setup-node@v7
-        with:
-          node-version: "20"
-          registry-url: "https://registry.npmjs.org"
       - name: Install dependencies
         run: bun install --frozen-lockfile
       - name: Resolve version
@@ -69,20 +65,38 @@ jobs:
             VERSION="${{ inputs.version }}"
           fi
           echo "LAVOCODE_VERSION=${VERSION}" >> "$GITHUB_ENV"
+      - name: Verify version sources
+        run: |
+          ACTUAL="$(bun -e 'const pkg = await Bun.file("package.json").json(); console.log(pkg.version)')"
+          if [ "$LAVOCODE_VERSION" != "$ACTUAL" ]; then
+            echo "Requested version $LAVOCODE_VERSION does not match package.json $ACTUAL"
+            exit 1
+          fi
+          bun run check:version
       - name: Download built binaries
         uses: actions/download-artifact@v8
         with:
           path: dist/binaries
-      - name: Package and publish release
-        run: bun run release -- --version "$LAVOCODE_VERSION" --all --skip-checks --skip-build --publish
-        env:
-          NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
+      - name: Package release
+        # npm publishing is manual: pass --publish with NPM_TOKEN only when explicitly requested.
+        run: bun run release -- --version "$LAVOCODE_VERSION" --all --skip-checks --skip-build
       - name: Publish GitHub release
         uses: softprops/action-gh-release@v3
         with:
           tag_name: v${{ env.LAVOCODE_VERSION }}
           target_commitish: ${{ github.sha }}
           generate_release_notes: true
+          make_latest: true
+          body: |
+            Initial Lavocode release.
+
+            Highlights:
+            - Monochrome TUI with 36 themes
+            - Build and Plan modes with previewed writes, edits, and shell commands
+            - Keyless free models and `/connect` provider setup
+            - Local SQLite sessions and deterministic safety guardrails
+
+            Archives and `SHA256SUMS` are attached. npm publishing remains manual.
           files: |
             dist/release/*.tar.gz
             dist/release/*.zip

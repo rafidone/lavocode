@@ -24,7 +24,7 @@
     },
     "packages/cli": {
       "name": "@lavocode/cli",
-      "version": "0.0.0-dev",
+      "version": "1.4.5",
       "dependencies": {
         "@lavocode/client": "workspace:*",
         "@lavocode/schema": "workspace:*",
@@ -34,7 +34,7 @@
     },
     "packages/client": {
       "name": "@lavocode/client",
-      "version": "0.0.0-dev",
+      "version": "1.4.5",
       "dependencies": {
         "@lavocode/protocol": "workspace:*",
         "@lavocode/schema": "workspace:*",
@@ -43,7 +43,7 @@
     },
     "packages/core": {
       "name": "@lavocode/core",
-      "version": "0.0.0-dev",
+      "version": "1.4.5",
       "dependencies": {
         "@lavocode/schema": "workspace:*",
         "@lavocode/util": "workspace:*",
@@ -52,7 +52,7 @@
     },
     "packages/protocol": {
       "name": "@lavocode/protocol",
-      "version": "0.0.0-dev",
+      "version": "1.4.5",
       "dependencies": {
         "@lavocode/schema": "workspace:*",
         "@lavocode/util": "workspace:*",
@@ -61,7 +61,7 @@
     },
     "packages/providers": {
       "name": "@lavocode/providers",
-      "version": "0.0.0-dev",
+      "version": "1.4.5",
       "dependencies": {
         "@lavocode/schema": "workspace:*",
         "@lavocode/util": "workspace:*",
@@ -70,14 +70,14 @@
     },
     "packages/schema": {
       "name": "@lavocode/schema",
-      "version": "0.0.0-dev",
+      "version": "1.4.5",
       "dependencies": {
         "zod": "catalog:",
       },
     },
     "packages/server": {
       "name": "@lavocode/server",
-      "version": "0.0.0-dev",
+      "version": "1.4.5",
       "dependencies": {
         "@lavocode/core": "workspace:*",
         "@lavocode/protocol": "workspace:*",
@@ -90,7 +90,7 @@
     },
     "packages/test-utils": {
       "name": "@lavocode/test-utils",
-      "version": "0.0.0-dev",
+      "version": "1.4.5",
       "dependencies": {
         "@lavocode/core": "workspace:*",
         "@lavocode/providers": "workspace:*",
@@ -100,11 +100,11 @@
     },
     "packages/theme": {
       "name": "@lavocode/theme",
-      "version": "0.0.0-dev",
+      "version": "1.4.5",
     },
     "packages/tools": {
       "name": "@lavocode/tools",
-      "version": "0.0.0-dev",
+      "version": "1.4.5",
       "dependencies": {
         "@lavocode/core": "workspace:*",
         "@lavocode/schema": "workspace:*",
@@ -114,7 +114,7 @@
     },
     "packages/tui": {
       "name": "@lavocode/tui",
-      "version": "0.0.0-dev",
+      "version": "1.4.5",
       "dependencies": {
         "@lavocode/client": "workspace:*",
         "@lavocode/schema": "workspace:*",
@@ -126,11 +126,11 @@
     },
     "packages/util": {
       "name": "@lavocode/util",
-      "version": "0.0.0-dev",
+      "version": "1.4.5",
     },
     "services/gateway": {
       "name": "@lavocode/gateway",
-      "version": "0.0.0-dev",
+      "version": "1.4.5",
       "dependencies": {
         "@lavocode/schema": "workspace:*",
       },

@@ -165,4 +165,5 @@ if (!skipBuild) {
 }
 await packageBinaries()
 if (publish) await publishNpm()
+else console.log("npm publishing is manual; pass --publish with NPM_TOKEN only when explicitly requested")
 console.log(`Release ${version} is ready in dist/release`)

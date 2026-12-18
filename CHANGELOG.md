@@ -2,8 +2,12 @@
 
 All notable changes to Lavocode will be documented here.
 
-## 0.0.0-dev
+## 1.4.5
 
+Initial public release.
+
+- Unified version sources at `1.4.5` and added `bun run check:version` to `check` and CI.
+- GitHub Release workflow packages five platform archives plus `SHA256SUMS`; npm publishing stays manual.
 - Repository foundation and architecture contracts.
 - Added the monochrome TUI with Ping-Pong Nucleus, elapsed timer, tool trail, mode switching, and permission prompts.
 - Added the local authenticated service, typed client, provider adapters, tools, and SQLite session store.

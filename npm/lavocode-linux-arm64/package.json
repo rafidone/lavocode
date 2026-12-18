@@ -1,6 +1,6 @@
 {
   "name": "lavocode-linux-arm64",
-  "version": "0.0.0-dev",
+  "version": "1.4.5",
   "description": "Standalone Lavocode binary for Linux arm64.",
   "license": "MIT",
   "os": [
