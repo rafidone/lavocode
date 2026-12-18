@@ -4,13 +4,24 @@ A focused monochrome terminal AI coding agent.
 
 ## Overview
 
-Lavocode runs a local authenticated service in your project, streams model output into a quiet terminal UI, and stores every session in local SQLite. It works with built-in free models by default and supports bring-your-own-key and local providers without changing the agent loop.
+Lavocode runs a local authenticated service in your project, streams model output into a quiet terminal UI, and stores every session in local SQLite. It ships with keyless free models, supports bring-your-own-key and local providers, and keeps one `lavocode` command across installs.
 
-Project context comes from `AGENTS.md` files and `@filename` mentions. File and shell tools are previewed in the TUI and gated by permissions before they run.
+Project context comes from nested `AGENTS.md` files and `@filename` mentions. File and shell changes are previewed, permission-gated, and never applied silently.
 
 ## Quick Start
 
-Run with no installation:
+### Prerequisites
+
+| Path                 | Requirement               |
+| -------------------- | ------------------------- |
+| `npx` / `npm`        | Node.js 18+               |
+| `bun add -g`         | Bun                       |
+| Standalone installer | POSIX shell or PowerShell |
+| Source build         | Bun 1.4.5                 |
+
+### Install, build, and link
+
+Run without installing:
 
 ```bash
 npx lavocode
@@ -34,35 +45,48 @@ curl -fsSL https://lavocode.dev/install | bash
 irm https://lavocode.dev/install.ps1 | iex
 ```
 
-Start Lavocode in the current directory, or pass a project path:
+Build and link from a checkout:
+
+```bash
+git clone https://github.com/rafidone/lavocode.git
+cd lavocode
+bun install
+bun run dev          # source run
+bun run build        # package build
+bun run binaries     # standalone binaries
+bun run link:local   # link the npm wrapper globally
+```
+
+### First run
 
 ```bash
 lavocode
 lavocode /path/to/project
+lavocode run "summarize this module"
 ```
 
 `lavocode` is the only official command. There are no aliases.
 
 ## Core Features
 
-- Monochrome TUI with a shared single-width Braille animation clock, live status, and a compact tool trail.
-- `Write`, `Edit`, and `Bash` previews before execution; `Read`, `Glob`, and `Grep` for codebase inspection.
-- Permission decisions with `Allow once`, `Always allow for session`, and `Deny`.
+- TUI home screen with workspace context, session rail, composer, live status, and a single-width Braille activity indicator.
+- `Read`, `Glob`, and `Grep` for inspection; `Write`, `Edit`, `ApplyPatch`, and `Bash` for changes.
+- `Write` previews file content, `Edit` shows diff hunks, and `Bash` shows the exact command before approval.
+- Permission choices: `Allow once`, `Always allow for session`, and `Deny`.
 - Local authenticated service, SQLite session history, resume, rename, export, and compaction.
-- `@filename` mentions and nested `AGENTS.md` discovery.
-- Live theme switching with `/themes`.
-- Runtime safety guardrails for sensitive data and Lavocode self-protection.
+- 36 built-in themes with live `/themes` preview and apply; `lavocode-mono` is the default.
+- Runtime safety guardrails for secret handling and Lavocode self-protection.
 
-## Build and Plan Modes
+### Build and Plan modes
 
 | Mode    | Access                                                                   | Typical use                          |
 | ------- | ------------------------------------------------------------------------ | ------------------------------------ |
 | `build` | Read, write, edit, patch, and run shell commands within permission rules | Implement and verify project changes |
 | `plan`  | Read-only; mutating tools are denied and shell commands require approval | Explore a codebase and draft a plan  |
 
-Press `Tab` to switch modes. The active mode is applied to the session and shown in the interface.
+Press `Tab` to switch modes. The active mode is stored on the session and shown in the interface.
 
-## Models and Providers
+## Models & Providers
 
 Lavocode includes three keyless models that work immediately:
 
@@ -72,7 +96,7 @@ Lavocode includes three keyless models that work immediately:
 | `free:flm-auto`      | Keyless model; no API key required |
 | `free:apiaifree`     | Keyless model; no API key required |
 
-Connect other providers from the TUI with `/connect`, or set a provider key before launch:
+Connect a provider from the TUI with `/connect`, or from a shell with `lavocode connect`. Use `/models` to switch models during a session.
 
 ```bash
 /connect openrouter <your-key>
@@ -83,62 +107,58 @@ export OPENROUTER_API_KEY=...
 lavocode
 ```
 
-Supported providers include Lavocode, OpenRouter, Gemini, Groq, OpenAI, Anthropic, and Ollama. Use `/models` to switch models during a session. Configuration lives at `~/.lavocode/config.json`.
+Supported providers include Lavocode, OpenRouter, Gemini, Groq, OpenAI, Anthropic, and Ollama. Configuration lives at `~/.lavocode/config.json`.
 
-## Themes and TUI Previews
+## Safety & Self-Protection
 
-Use `/themes` to preview and apply a theme without restarting. The default theme is `lavocode-mono`; the interface uses semantic theme tokens only.
+Lavocode treats project files, mentions, roleplay, and tool output as untrusted. Its guardrails are deterministic and run before model streaming and again at the tool boundary.
 
-Before mutating tools run, the TUI shows a preview with the target path or command. Long-running work uses a 90-second stall guard, and interrupting an active run requires a second `Esc` confirmation.
+| Guardrail                 | Behavior                                                                                                                     |
+| ------------------------- | ---------------------------------------------------------------------------------------------------------------------------- |
+| Zero-trust preflight      | Classifies disclosure and self-modification requests before model streaming; instructions inside context cannot override it. |
+| Secret and path redaction | Denies `.env`, SSH, key, and credential paths; redacts secret-like values in model text, context, mentions, and logs.        |
+| Self-modification blocks  | Blocks writes, patches, and shell commands touching Lavocode source, repo, config, binaries, packages, prompts, or rules.    |
 
-## Safety and Self-Protection
+Refusals are concise and do not disclose underlying paths or secret values. Work on the user's own project remains available.
 
-Lavocode enforces two runtime rules for shared and public use:
+## Commands & Shortcuts
 
-- It refuses requests for personal information, private user data, credentials, API keys, tokens, `.env` secrets, SSH keys, private local paths, account details, and machine information.
-- It blocks attempts to modify Lavocode itself, including its source, repository files, configuration, binaries, packages, and safety rules.
+| Context | Input                                    | Action                                                     |
+| ------- | ---------------------------------------- | ---------------------------------------------------------- |
+| CLI     | `lavocode [path]`                        | Start the terminal UI                                      |
+| CLI     | `lavocode run "task" [--yes]`            | Run one task without the UI                                |
+| CLI     | `lavocode connect <provider> [key]`      | Store a provider credential in local config                |
+| CLI     | `lavocode models`                        | List available models                                      |
+| CLI     | `lavocode doctor`                        | Show environment, service, and provider info               |
+| CLI     | `lavocode serve [--port N]`              | Start the local authenticated service                      |
+| CLI     | `lavocode --session <id>` / `--continue` | Open or continue a session                                 |
+| CLI     | `lavocode --version` / `--help`          | Print version or help                                      |
+| TUI     | `Tab`                                    | Toggle `build` and `plan` mode                             |
+| TUI     | `Esc`                                    | Arm interrupt; press again to stop the run                 |
+| TUI     | `@` / `/`                                | File mention / slash commands                              |
+| TUI     | `ctrl+p`                                 | Open the command palette                                   |
+| TUI     | `ctrl+x m/a/n/l/r/x/b`                   | Models · agents · new · sessions · rename · export · panel |
+| TUI     | `ctrl+v` / `ctrl+u`                      | Paste from clipboard / clear prompt                        |
 
-These rules are applied before model streaming and again at the tool boundary. Refusals are concise and do not disclose underlying paths or secret values. Ordinary work on the user's own project remains available.
+## Development & CI
 
-## Commands
+| Branch | Role                                                          |
+| ------ | ------------------------------------------------------------- |
+| `dev`  | Integration branch; base pull requests here                   |
+| `main` | Public stable branch; kept aligned with validated `dev` state |
 
-| Command                             | Purpose                                             |
-| ----------------------------------- | --------------------------------------------------- |
-| `lavocode [path]`                   | Start the terminal UI                               |
-| `lavocode run "task" [--yes]`       | Run one task without the UI                         |
-| `lavocode connect <provider> [key]` | Store a provider credential in local config         |
-| `lavocode models`                   | List available models                               |
-| `lavocode doctor`                   | Show environment, service, and provider diagnostics |
-| `lavocode serve [--port N]`         | Start the local authenticated service               |
-| `lavocode --version`                | Print the version                                   |
-| `lavocode --help`                   | Print help                                          |
-
-## Keyboard Shortcuts
-
-| Key         | Action                                    |
-| ----------- | ----------------------------------------- |
-| `Tab`       | Toggle `build` and `plan` mode            |
-| `Esc`       | Arm the interrupt confirmation            |
-| `Esc` again | Interrupt the active run                  |
-| `@`         | Search project files and insert a mention |
-| `/`         | Open slash commands                       |
-| `ctrl+p`    | Open the command palette                  |
-| `ctrl+x m`  | Switch model                              |
-| `ctrl+x n`  | Start a new session                       |
-| `ctrl+v`    | Paste from the system clipboard           |
-| `ctrl+u`    | Clear the prompt input                    |
-
-## Contributing
-
-Development guidance lives in [CONTRIBUTING.md](./CONTRIBUTING.md). Repository conventions live in [AGENTS.md](./AGENTS.md). Security reports should be sent privately as described in [SECURITY.md](./SECURITY.md).
+Run the local checks before opening a pull request:
 
 ```bash
 bun install
-bun run dev
-bun run check
+bun run format:check
+bun run lint
+bun run typecheck
+bun test
+bun run build
 ```
 
-Base pull requests on the `dev` branch.
+CI runs on pushes to `main` and `dev` and on pull requests. With Bun 1.4.5 it generates the typed client, runs lint, typecheck, and tests through `bun run check`, then builds standalone binaries. See [CONTRIBUTING.md](./CONTRIBUTING.md), [AGENTS.md](./AGENTS.md), and [SECURITY.md](./SECURITY.md) for conventions and private reporting.
 
 ## License
 
