@@ -81,9 +81,16 @@ export class SessionRunner {
         `Session ${sessionId} is already running. Interrupt it or wait for it to finish before sending another prompt.`,
       )
     }
-    const session =
-      input.agentId && input.agentId !== existing.agentId ? { ...existing, agentId: input.agentId } : existing
-    if (session !== existing) this.store.updateSession(session)
+    // Resolve mode and agent before capturing the session snapshot. Mirroring
+    // mode into agentId keeps the system prompt, tool list, and permission
+    // engine on the same side of the Plan/Build boundary.
+    const targetMode = input.mode ?? (input.agentId === "build" || input.agentId === "plan" ? input.agentId : undefined)
+    if (targetMode && targetMode !== existing.mode) this.setMode(sessionId, targetMode)
+    if (!targetMode && input.agentId && input.agentId !== existing.agentId) {
+      const current = this.store.getSession(sessionId)!
+      this.store.updateSession({ ...current, agentId: input.agentId })
+    }
+    const session = this.store.getSession(sessionId)!
 
     // Reserve the session synchronously so concurrent prompts cannot overwrite the controller.
     const controller = new AbortController()
@@ -96,8 +103,6 @@ export class SessionRunner {
     let activeTextPartId: string | undefined
 
     try {
-      if (input.mode && input.mode !== session.mode) this.setMode(sessionId, input.mode)
-
       const modelId = input.modelId ?? session.modelId
       const pending = this.store.pending(sessionId).filter((item) => item.type === "prompt")
       // The prompt being executed is authoritative. Deliver the admission that
@@ -127,11 +132,12 @@ export class SessionRunner {
         metadata: {},
         createdAt: now,
       })
-      if (session.title === "New session") {
+      const live = this.store.getSession(sessionId) ?? session
+      if (live.title === "New session") {
         const title = prompt.replace(/\s+/g, " ").trim().slice(0, 60)
-        this.store.updateSession({ ...session, title, status: "running" })
+        this.store.updateSession({ ...live, title, status: "running" })
       } else {
-        this.store.updateSession({ ...session, status: "running" })
+        this.store.updateSession({ ...live, status: "running" })
       }
       this.events.publish({ type: "session.status", sessionId, status: "running" })
 
@@ -173,14 +179,14 @@ export class SessionRunner {
         return refusal
       }
 
-      const agent = getAgent(input.agentId ?? session.agentId)
+      const agent = getAgent(session.agentId)
       const [unavailable, context, mentions] = await Promise.all([
         unavailableReason(modelId, this.config),
         projectContext(root),
         expandMentions(root, prompt),
       ])
       if (unavailable) {
-        this.store.updateSession({ ...session, status: "error" })
+        this.store.updateSession({ ...(this.store.getSession(sessionId) ?? session), status: "error" })
         this.events.publish({ type: "session.status", sessionId, status: "error" })
         this.events.publish({ type: "error.raised", sessionId, message: unavailable })
         finalStatus = "error"
@@ -188,14 +194,14 @@ export class SessionRunner {
       }
       this.events.publish({ type: "context.updated", sessionId, text: context.slice(0, 4000) })
 
-      const mode = input.mode ?? session.mode
+      const mode = session.mode
       const system = [
         SAFETY_RULES,
         agent.system,
         modeSystem(mode),
         context ? `Project context:\n${redactForOutput(context)}` : "",
         mentions ? `Mentioned files:\n${redactForOutput(mentions)}` : "",
-        executionGuidance(modelId),
+        executionGuidance(modelId, mode),
         SAFETY_RULES,
       ]
         .filter(Boolean)
@@ -204,7 +210,7 @@ export class SessionRunner {
       for (let step = 0; step < this.config.maxSteps; step++) {
         if (controller.signal.aborted) break
         const current = this.store.getSession(sessionId) ?? session
-        const stepMode = input.mode ?? current.mode
+        const stepMode = current.mode
         this.events.publish({ type: "status.updated", sessionId, text: "Thinking" })
         this.events.publish({ type: "model.stream.started", sessionId, modelId, at: Date.now() })
 
@@ -473,6 +479,7 @@ export class SessionRunner {
             permissions: this.permissions,
             root,
             sessionId,
+            mode: stepMode,
             signal: controller.signal,
             call: { id: call.id, messageId: assistantMessageId },
             task:

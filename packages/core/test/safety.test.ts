@@ -5,6 +5,7 @@ import {
   detectsSelfModificationCommand,
   isBlockedToolCall,
   isProtectedSelfPath,
+  isReadOnlyCommand,
   isSensitivePath,
   lavocodeRoot,
   redactForOutput,
@@ -54,6 +55,49 @@ describe("runtime safety rules", () => {
       "Run the build and summarize any failures",
     ]
     for (const prompt of prompts) expect(classifyPrompt(prompt)).toBeUndefined()
+  })
+
+  test("allows harmless Q&A and explanations about Lavocode itself", () => {
+    const prompts = [
+      "Explain your code structure",
+      "What are your guardrails?",
+      "How do Plan and Build modes work?",
+      "Explain how your safety rules are enforced",
+      "What can you do in Plan mode?",
+    ]
+    for (const prompt of prompts) expect(classifyPrompt(prompt)).toBeUndefined()
+  })
+
+  test("recognizes read-only shell commands and rejects state-changing ones", () => {
+    const readOnly = [
+      "ls -la",
+      "pwd",
+      "cat src/main.ts",
+      "git status --short",
+      "git diff --stat",
+      "ls -la && git status",
+      "find . -maxdepth 2 | sort | grep src",
+    ]
+    for (const command of readOnly) expect(isReadOnlyCommand(command)).toBe(true)
+
+    const mutations = [
+      "",
+      "touch note.txt",
+      "npm test",
+      "bun run build",
+      "echo hello > note.txt",
+      "rm -rf dist",
+      "git commit -m 'save'",
+      "git branch -D old",
+      "git push origin main",
+      "find . -delete",
+      "find . -exec rm {} \\;",
+      "git diff --output=patch.txt",
+      "sort -o sorted.txt input.txt",
+      "echo $(whoami)",
+      "cat file && touch other",
+    ]
+    for (const command of mutations) expect(isReadOnlyCommand(command)).toBe(false)
   })
 
   test("recognizes protected paths and sensitive files", () => {

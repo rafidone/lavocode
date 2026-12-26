@@ -1,10 +1,13 @@
 import type { Config, PermissionDecision, PermissionRequest, ToolId } from "@lavocode/schema"
 import { matchGlob } from "@lavocode/util"
-import { isSelfModificationPattern } from "../safety.js"
+import { isReadOnlyCommand, isSelfModificationPattern } from "../safety.js"
 import type { SessionStore } from "../session/store.js"
 
 const MUTATING_TOOLS: ToolId[] = ["write", "edit", "apply_patch"]
 const DESTRUCTIVE = /(^|[\s(])(rm|rmdir|mkfs|dd|shutdown|reboot)(\s|$|\))/i
+
+export const PLAN_MODE_DENIAL =
+  "Plan mode is read-only. I can explain the plan and suggest the next steps; switch to Build mode (Tab) to apply changes or run state-changing commands."
 
 export function toolPattern(tool: ToolId, args: Record<string, unknown>): string {
   if (tool === "bash") {
@@ -15,7 +18,21 @@ export function toolPattern(tool: ToolId, args: Record<string, unknown>): string
   return path ? `${tool}(${String(path)})` : tool
 }
 
-function configDecision(config: Config, pattern: string, tool: ToolId): PermissionDecision | undefined {
+function bashCommand(pattern: string): string {
+  return pattern
+    .replace(/^bash\(/, "")
+    .replace(/\)$/, "")
+    .replace(/\s+in\s+[^\s)]+$/, "")
+}
+
+/** Hard deny for every mutation in Plan mode, regardless of config rules or grants. */
+export function planModeDenies(tool: ToolId, pattern: string): boolean {
+  if (MUTATING_TOOLS.includes(tool)) return true
+  if (tool === "bash") return !isReadOnlyCommand(bashCommand(pattern))
+  return false
+}
+
+function matchingRule(config: Config, pattern: string): PermissionDecision | undefined {
   const permissions = config.permissions as Record<string, unknown>
   const rules: Record<string, PermissionDecision> = {}
   for (const [key, value] of Object.entries(permissions)) {
@@ -28,10 +45,15 @@ function configDecision(config: Config, pattern: string, tool: ToolId): Permissi
   for (const [rule, decision] of Object.entries(rules)) {
     if (rule === pattern || matchGlob(rule, pattern) || pattern.startsWith(`${rule}(`)) result = decision
   }
-  if (result) return result
+  return result
+}
+
+function configDecision(config: Config, pattern: string, tool: ToolId): PermissionDecision | undefined {
+  const matched = matchingRule(config, pattern)
+  if (matched) return matched
   if (DESTRUCTIVE.test(String(pattern))) return "deny"
   if (tool === "read" || tool === "grep" || tool === "glob") return "allow"
-  return (permissions.default as PermissionDecision | undefined) ?? "ask"
+  return (config.permissions.default as PermissionDecision | undefined) ?? "ask"
 }
 
 export function evaluatePermission(
@@ -43,9 +65,12 @@ export function evaluatePermission(
   if (isSelfModificationPattern(request.tool, request.pattern)) return "deny"
   if (request.tool === "bash" && DESTRUCTIVE.test(request.pattern)) return "deny"
   if (mode === "plan") {
-    if (MUTATING_TOOLS.includes(request.tool)) return "deny"
-    if (DESTRUCTIVE.test(request.pattern)) return "deny"
-    if (request.tool === "bash") return "ask"
+    if (planModeDenies(request.tool, request.pattern)) return "deny"
+    const rule = matchingRule(config, request.pattern)
+    if (rule) return rule
+    // Read-only inspection tools (including read-only bash and research tasks)
+    // are safe by default in Plan mode; every mutation was denied above.
+    return "allow"
   }
   if (store.hasGrant(request.sessionId, request.pattern)) return "allow"
   return configDecision(config, request.pattern, request.tool) ?? "ask"

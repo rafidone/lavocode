@@ -5,7 +5,7 @@ import { join } from "node:path"
 import { defaultConfig, type Config } from "@lavocode/schema"
 import { EventBus } from "../src/session/events.js"
 import { SessionStore } from "../src/session/store.js"
-import { evaluatePermission, permissionReason } from "../src/permission/engine.js"
+import { evaluatePermission, permissionReason, PLAN_MODE_DENIAL, planModeDenies } from "../src/permission/engine.js"
 import { PermissionBroker } from "../src/permission/broker.js"
 import { lavocodeRoot } from "../src/safety.js"
 
@@ -48,6 +48,68 @@ describe("permission engine", () => {
     expect(
       evaluatePermission(config, store, { sessionId: session.id, tool: "edit", pattern: "edit(a.ts)" }, "plan"),
     ).toBe("deny")
+  })
+
+  test("Plan mode allows inspection and read-only shell commands", async () => {
+    const { config, store, session } = await setup()
+    const readOnly = [
+      { tool: "read" as const, pattern: "read(src/a.ts)" },
+      { tool: "grep" as const, pattern: "grep(const)" },
+      { tool: "glob" as const, pattern: "glob(src/**)" },
+      { tool: "bash" as const, pattern: "bash(ls -la)" },
+      { tool: "bash" as const, pattern: "bash(git status --short)" },
+      { tool: "bash" as const, pattern: "bash(git diff)" },
+      { tool: "task" as const, pattern: "task(general)" },
+    ]
+    for (const request of readOnly) {
+      expect(evaluatePermission(config, store, { sessionId: session.id, ...request }, "plan")).toBe("allow")
+    }
+  })
+
+  test("Plan mode hard-blocks mutations even with grants and permissive config", async () => {
+    const permissive = {
+      ...defaultConfig(),
+      permissions: { default: "allow", rules: { "*": "allow" } } as Config["permissions"],
+    }
+    const { config, store, session } = await setup(permissive)
+    store.grantPermission(session.id, "write(*)")
+    store.grantPermission(session.id, "bash(*)")
+    const mutations = [
+      { tool: "write" as const, pattern: "write(src/a.ts)" },
+      { tool: "edit" as const, pattern: "edit(src/a.ts)" },
+      { tool: "apply_patch" as const, pattern: "apply_patch(src/a.ts)" },
+      { tool: "bash" as const, pattern: "bash(touch src/new.ts)" },
+      { tool: "bash" as const, pattern: "bash(npm test)" },
+      { tool: "bash" as const, pattern: "bash(git commit -m x)" },
+      { tool: "bash" as const, pattern: "bash(echo x > src/a.ts)" },
+    ]
+    for (const request of mutations) {
+      expect(evaluatePermission(config, store, { sessionId: session.id, ...request }, "plan")).toBe("deny")
+      expect(planModeDenies(request.tool, request.pattern)).toBe(true)
+    }
+    // Build mode still honors the exact same grants and permissive rules.
+    expect(
+      evaluatePermission(config, store, { sessionId: session.id, tool: "write", pattern: "write(src/a.ts)" }),
+    ).toBe("allow")
+  })
+
+  test("Plan mode broker denies mutations without prompting", async () => {
+    const { bus, store, session } = await setup()
+    store.updateSession({ ...session, mode: "plan" })
+    const broker = new PermissionBroker(defaultConfig(), store, bus)
+    let prompts = 0
+    bus.subscribe((event) => {
+      if (event.type === "permission.requested") prompts++
+    })
+    const answer = await broker.request({
+      sessionId: session.id,
+      tool: "write",
+      pattern: "write(src/a.ts)",
+      reason: "",
+    })
+    expect(answer.decision).toBe("deny")
+    expect(prompts).toBe(0)
+    expect(PLAN_MODE_DENIAL).toContain("Build mode")
   })
 
   test("session grants allow previously asked actions", async () => {

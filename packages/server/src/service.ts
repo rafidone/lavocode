@@ -391,6 +391,9 @@ export async function startService(options: ServiceOptions = {}): Promise<Lavoco
     if (modeParams && method === routes.sessionMode.method) {
       const input = ModeInput.parse(await readJson(request))
       if (!store.getSession(modeParams.id!)) return errorResponse("Session not found", 404)
+      if (runner.busy(modeParams.id!)) {
+        return errorResponse("Session is still running. Interrupt it before changing mode.", 409)
+      }
       runner.setMode(modeParams.id!, input.mode as Mode)
       return json(store.getSession(modeParams.id!))
     }
@@ -481,6 +484,7 @@ export async function startService(options: ServiceOptions = {}): Promise<Lavoco
           permissions,
           root: cwd,
           sessionId,
+          mode,
         },
       )
       return json({ ok: execution.ok, output: execution.result })

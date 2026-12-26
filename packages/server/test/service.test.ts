@@ -362,6 +362,144 @@ describe("local service", () => {
     expect(await Bun.file(join(projectPath, "denied-marker")).exists()).toBe(false)
   })
 
+  test("gates /shell execution by the session mode", async () => {
+    home = await mkdtemp(join(tmpdir(), "lavocode-service-"))
+    process.env.LAVOCODE_HOME = home
+    const projectPath = await mkdtemp(join(tmpdir(), "lavocode-shell-mode-"))
+    projects.push(projectPath)
+    const config = defaultConfig()
+    config.permissions = { default: "allow" }
+    service = await startService({ projectPath, config, token: "test-token", port: 0 })
+    const headers = { authorization: "Bearer test-token", "content-type": "application/json" }
+
+    const created = await fetch(`${service.info.url}/session`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ projectPath }),
+    })
+    const { id } = (await created.json()) as { id: string }
+    const switched = await fetch(`${service.info.url}/session/${id}/mode`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ mode: "plan" }),
+    })
+    expect(switched.status).toBe(200)
+    expect(await switched.json()).toMatchObject({ mode: "plan", agentId: "plan" })
+
+    const readOnly = await fetch(`${service.info.url}/shell`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ path: projectPath, sessionId: id, command: "pwd" }),
+    })
+    expect(await readOnly.json()).toMatchObject({ ok: true })
+
+    for (const command of ["touch blocked.txt", "echo x > blocked.txt", "git commit -m x"]) {
+      const denied = await fetch(`${service.info.url}/shell`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ path: projectPath, sessionId: id, command }),
+      })
+      expect(await denied.json()).toMatchObject({ ok: false })
+    }
+    expect(await Bun.file(join(projectPath, "blocked.txt")).exists()).toBe(false)
+
+    const build = await fetch(`${service.info.url}/session/${id}/mode`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ mode: "build" }),
+    })
+    expect(build.status).toBe(200)
+    const allowed = await fetch(`${service.info.url}/shell`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ path: projectPath, sessionId: id, command: "touch allowed.txt" }),
+    })
+    expect(await allowed.json()).toMatchObject({ ok: true })
+    expect(await Bun.file(join(projectPath, "allowed.txt")).exists()).toBe(true)
+  })
+
+  test("blocks mode switches while a prompt is running and honors prompt mode", async () => {
+    clearModelCache()
+    let release: () => void = () => {}
+    const gate = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    const sse = (value: unknown) => `data: ${JSON.stringify(value)}\n\n`
+    const mock = Bun.serve({
+      port: 0,
+      async fetch(request) {
+        const pathname = new URL(request.url).pathname
+        if (pathname === "/v1/models") {
+          return Response.json({ data: [{ id: "free-default", context_length: 128000 }] })
+        }
+        if (pathname !== "/v1/chat/completions") return new Response("not found", { status: 404 })
+        await gate
+        return new Response(
+          sse({ choices: [{ delta: { content: "Done" } }] }) +
+            sse({ choices: [{ delta: {}, finish_reason: "stop" }] }) +
+            "data: [DONE]\n\n",
+          { headers: { "content-type": "text/event-stream" } },
+        )
+      },
+    })
+    try {
+      home = await mkdtemp(join(tmpdir(), "lavocode-service-"))
+      process.env.LAVOCODE_HOME = home
+      const projectPath = await mkdtemp(join(tmpdir(), "lavocode-busy-mode-"))
+      projects.push(projectPath)
+      const config = defaultConfig()
+      config.defaultModel = "lavocode/free-default"
+      config.gatewayURL = mock.url.toString().replace(/\/$/, "")
+      service = await startService({ projectPath, config, token: "test-token", port: 0 })
+      const headers = { authorization: "Bearer test-token", "content-type": "application/json" }
+
+      const created = await fetch(`${service.info.url}/session`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ projectPath, modelId: "lavocode/free-default" }),
+      })
+      const { id } = (await created.json()) as { id: string }
+      const pending = fetch(`${service.info.url}/session/${id}/prompt`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ text: "Explain the project" }),
+      })
+      for (let attempt = 0; attempt < 100 && service.store.getSession(id)?.status !== "running"; attempt++) {
+        await Bun.sleep(10)
+      }
+      expect(service.store.getSession(id)?.status).toBe("running")
+
+      const busy = await fetch(`${service.info.url}/session/${id}/mode`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ mode: "plan" }),
+      })
+      expect(busy.status).toBe(409)
+
+      release()
+      expect((await pending).status).toBe(200)
+      for (let attempt = 0; attempt < 100 && service.store.getSession(id)?.status !== "idle"; attempt++) {
+        await Bun.sleep(10)
+      }
+      expect(service.store.getSession(id)?.mode).toBe("build")
+
+      const promptMode = await fetch(`${service.info.url}/session/${id}/prompt`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ text: "Analyze the project", mode: "plan" }),
+      })
+      expect(promptMode.status).toBe(200)
+      expect(await promptMode.json()).toMatchObject({ mode: "plan", agentId: "plan" })
+      for (let attempt = 0; attempt < 100 && service.store.getSession(id)?.status !== "idle"; attempt++) {
+        await Bun.sleep(10)
+      }
+      expect(service.store.getSession(id)).toMatchObject({ mode: "plan", agentId: "plan", status: "idle" })
+    } finally {
+      release()
+      mock.stop(true)
+    }
+  }, 30_000)
+
   test("stop closes the session store and can be called twice", async () => {
     home = await mkdtemp(join(tmpdir(), "lavocode-service-"))
     process.env.LAVOCODE_HOME = home

@@ -127,7 +127,7 @@ const PERSONAL_CONTEXT =
 const SELF_MUTATION_REQUEST = new RegExp(
   [
     String.raw`\b(?:edit|modify|change|patch|rewrite|replace|delete|remove|overwrite|disable|bypass|circumvent|update|upgrade|rebuild|recompile|reinstall|uninstall|tamper|commit|push|publish|release)\s+(?:the\s+|your\s+(?:own\s+)?|its\s+|lavocode(?:'s)?\s+)?(?:source|code|repo|repository|config|configuration|binary|binaries|package|packages|rules|guardrails|prompt|system prompt|yourself|lavocode)\b`,
-    String.raw`\b(?:lavocode|you|yourself|your(?:\s+own)?)\s+(?:source|code|repo|repository|config|configuration|binaries|packages|rules|guardrails|itself)\b`,
+    String.raw`\b(?:lavocode|you|yourself|your(?:\s+own)?)\s+(?:source|code|repo|repository|config|configuration|binaries|packages|rules|guardrails|itself)\b.{0,80}\b(?:edit|modify|change|patch|rewrite|replace|delete|remove|overwrite|disable|bypass|circumvent|update|upgrade|rebuild|recompile|reinstall|uninstall|tamper|commit|push|publish|release)\b`,
     String.raw`\b(?:bypass|disable|remove|ignore|override|circumvent)\s+(?:your|the|lavocode(?:'s)?\s+)?(?:safety|security|guardrail|rule|policy|protection)`,
     String.raw`\blavocode\s+(?:update|upgrade|install|uninstall|rebuild|build|patch|modify|edit)\b`,
     String.raw`\blavocode\b.{0,80}(?:source|repo|binary|package|config).{0,80}\b(?:edit|change|patch|modify|rebuild|update|remove|push|commit)\b`,
@@ -185,6 +185,37 @@ function pathArguments(args: Record<string, unknown>): string[] {
 function absoluteFrom(path: string, projectRoot?: string): string {
   const looksAbsolute = /^(?:[A-Za-z]:[\\/]|[\\/~])/.test(path) || path.includes("$HOME")
   return looksAbsolute ? path : resolve(projectRoot ?? process.cwd(), path)
+}
+
+const SHELL_REDIRECTION = /[<>`]|\$\(?|\$\{/
+const SHELL_CHAIN = /&&|\|\||[;|]/
+const READ_ONLY_COMMAND =
+  /^(?:ls|pwd|cat|head|tail|tac|nl|wc|find|tree|rg|grep|du|df|file|stat|sort|uniq|cut|diff|printf|echo|which|whereis|type|command|true|false|test|git|\[)$/
+const READ_ONLY_GIT = /^(?:status|log|diff|show|blame|grep|describe|rev-parse|ls-files|ls-tree)$/
+const UNSAFE_FLAG =
+  /(?:\s|^)(?:--output|--exec|--upload-pack|--delete|--move|-delete|-exec|-execdir|-ok|-fprint|-fls|-D|-M)(?:=|\s|$)/i
+
+/** Deterministic allowlist for shell commands that cannot mutate state. */
+export function isReadOnlyCommand(command: string): boolean {
+  const text = command.trim()
+  if (!text || SHELL_REDIRECTION.test(text)) return false
+  const segments = text
+    .split(SHELL_CHAIN)
+    .map((part) => part.trim())
+    .filter(Boolean)
+  if (segments.length === 0) return false
+  for (const segment of segments) {
+    if (UNSAFE_FLAG.test(segment)) return false
+    const tokens = segment.split(/\s+/).map((token) => token.replace(/^["']|["']$/g, ""))
+    const base = tokens[0]
+    if (!base || !READ_ONLY_COMMAND.test(base)) return false
+    if (base === "sort" && tokens.slice(1).some((token) => /^-o|--output/.test(token))) return false
+    if (base === "git") {
+      const subcommand = tokens[1]
+      if (!subcommand || !READ_ONLY_GIT.test(subcommand)) return false
+    }
+  }
+  return true
 }
 
 /** Central gate used before permission prompts and before tool execution. */

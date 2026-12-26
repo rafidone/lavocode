@@ -15,6 +15,7 @@ import {
   parsePatch,
   readTool,
   taskTool,
+  toolDefinitions,
   writeTool,
 } from "../src/index.js"
 import type { ToolContext } from "../src/types.js"
@@ -205,8 +206,65 @@ describe("permission-gated execution", () => {
     const { ctx, dir } = await setup("plan", "allow")
     const result = await executeTool(writeTool, { path: "src/plan.ts", content: "no" }, ctx)
     expect(result.ok).toBe(false)
-    expect(result.result).toBe("Permission denied")
+    expect(result.result).toContain("Plan mode is read-only")
+    expect(result.result).toContain("Build mode")
     expect(await Bun.file(join(dir, "src", "plan.ts")).exists()).toBe(false)
+
+    const edit = await executeTool(editTool, { path: "src/a.ts", oldString: "1", newString: "2" }, ctx)
+    expect(edit.ok).toBe(false)
+    expect(await Bun.file(join(dir, "src", "a.ts")).text()).toBe("const value = 1\n")
+
+    const patch = await executeTool(
+      applyPatchTool,
+      { patch: "*** Begin Patch\n*** Add File: src/patch.ts\n+no\n*** End Patch" },
+      ctx,
+    )
+    expect(patch.ok).toBe(false)
+    expect(await Bun.file(join(dir, "src", "patch.ts")).exists()).toBe(false)
+
+    const mutation = await executeTool(bashTool, { command: "touch src/shell.ts" }, ctx)
+    expect(mutation.ok).toBe(false)
+    expect(mutation.result).toContain("Plan mode is read-only")
+    expect(await Bun.file(join(dir, "src", "shell.ts")).exists()).toBe(false)
+  })
+
+  test("allows read-only inspection in plan mode", async () => {
+    const { ctx } = await setup("plan", "deny")
+    expect((await executeTool(readTool, { path: "src/a.ts" }, ctx)).result).toContain("const value = 1")
+    expect((await executeTool(grepTool, { pattern: "value" }, ctx)).result).toContain("src/a.ts")
+    expect((await executeTool(globTool, { pattern: "src/*.ts" }, ctx)).result).toContain("src/a.ts")
+    expect((await executeTool(bashTool, { command: "ls src" }, ctx)).result).toContain("a.ts")
+    expect((await executeTool(bashTool, { command: "git status", cwd: "src" }, ctx)).ok).toBe(true)
+  })
+
+  test("allows full writes, edits, and commands in build mode", async () => {
+    const { ctx, dir } = await setup("build", "allow")
+    expect((await executeTool(writeTool, { path: "src/build.ts", content: "const build = true\n" }, ctx)).ok).toBe(true)
+    expect((await executeTool(editTool, { path: "src/build.ts", oldString: "true", newString: "false" }, ctx)).ok).toBe(
+      true,
+    )
+    expect(await Bun.file(join(dir, "src", "build.ts")).text()).toBe("const build = false\n")
+    expect((await executeTool(bashTool, { command: "cat src/build.ts" }, ctx)).result).toContain("const build = false")
+  })
+
+  test("advertises read-only tools in Plan mode and all tools in Build mode", () => {
+    const plan = toolDefinitions("plan").map((tool) => tool.id)
+    expect(plan).toEqual(["read", "grep", "glob", "bash", "task"])
+    expect(plan).not.toContain("write")
+    expect(plan).not.toContain("edit")
+    expect(plan).not.toContain("apply_patch")
+    expect(toolDefinitions("plan").find((tool) => tool.id === "bash")?.description).toContain("read-only")
+
+    expect(toolDefinitions("build").map((tool) => tool.id)).toEqual([
+      "read",
+      "write",
+      "edit",
+      "apply_patch",
+      "grep",
+      "glob",
+      "bash",
+      "task",
+    ])
   })
 })
 

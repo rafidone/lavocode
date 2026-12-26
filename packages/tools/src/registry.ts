@@ -1,4 +1,10 @@
-import { isBlockedToolCall, redactForOutput, SAFETY_TOOL_REFUSAL } from "@lavocode/core"
+import {
+  isBlockedToolCall,
+  PLAN_MODE_DENIAL,
+  planModeDenies,
+  redactForOutput,
+  SAFETY_TOOL_REFUSAL,
+} from "@lavocode/core"
 import type { ToolCall, ToolId } from "@lavocode/schema"
 import { newId } from "@lavocode/schema"
 import { z } from "zod"
@@ -12,7 +18,17 @@ const ALL: ToolDefinition[] = [readTool, writeTool, editTool, applyPatchTool, gr
 
 export function toolDefinitions(mode: "build" | "plan", modelSupportsTools = true): ToolDefinition[] {
   if (!modelSupportsTools) return []
-  if (mode === "plan") return ALL.filter((tool) => ["read", "grep", "glob", "task"].includes(tool.id))
+  if (mode === "plan") {
+    return ALL.filter((tool) => ["read", "grep", "glob", "bash", "task"].includes(tool.id)).map((tool) =>
+      tool.id === "bash"
+        ? {
+            ...tool,
+            description:
+              "Run read-only shell commands for inspection (for example ls, pwd, git status, git diff). State-changing commands are blocked in Plan mode.",
+          }
+        : tool,
+    )
+  }
   return ALL
 }
 
@@ -80,12 +96,21 @@ export async function executeTool(
     ctx.store.finishToolCall(call.id, "error", message)
     return { call: { ...call, status: "error" }, result: message, ok: false }
   }
-  const answer = await ctx.permissions.request({
-    sessionId: ctx.sessionId,
-    tool: tool.id,
-    pattern,
-    reason: "",
-  })
+  const mode = ctx.mode ?? ctx.store.getSession(ctx.sessionId)?.mode ?? "build"
+  if (mode === "plan" && planModeDenies(tool.id, pattern)) {
+    ctx.store.addToolCall({ ...call, status: "denied" })
+    ctx.store.finishToolCall(call.id, "denied", PLAN_MODE_DENIAL)
+    return { call: { ...call, status: "denied" }, result: PLAN_MODE_DENIAL, ok: false }
+  }
+  const answer = await ctx.permissions.request(
+    {
+      sessionId: ctx.sessionId,
+      tool: tool.id,
+      pattern,
+      reason: "",
+    },
+    mode,
+  )
   if (answer.decision === "deny") {
     ctx.store.addToolCall({ ...call, status: "denied" })
     ctx.store.finishToolCall(call.id, "denied", "Permission denied")

@@ -17,13 +17,13 @@ export const AGENTS: Record<string, AgentDefinition> = {
     id: "build",
     name: "Build",
     mode: "build",
-    system: `You are Lavocode's build agent, a careful senior software engineer. You may read, create, and edit files and run shell commands. ${RULES}`,
+    system: `You are Lavocode's build agent, a careful senior software engineer. You answer questions, diagnose bugs, make plans, write, create, and edit files, and run shell commands and tests to complete tasks end-to-end. ${RULES}`,
   },
   plan: {
     id: "plan",
     name: "Plan",
     mode: "plan",
-    system: `You are Lavocode's plan agent. Explore the codebase and produce a concrete plan. You cannot modify files. ${RULES}`,
+    system: `You are Lavocode's plan agent, a read-only senior engineer. Answer questions, explain concepts and code, diagnose bugs, give advice, and produce concrete step-by-step plans. You may inspect the project with read-only tools but cannot modify files or run state-changing commands. If asked to apply changes, explain the plan and suggest switching to Build mode. ${RULES}`,
   },
   general: {
     id: "general",
@@ -39,8 +39,11 @@ export function getAgent(id: string): AgentDefinition {
 
 export function modeSystem(mode: Mode): string {
   return mode === "plan"
-    ? "PLAN MODE IS ACTIVE. You are read-only. Do not request file modifications. Bash commands require approval."
-    : "BUILD MODE IS ACTIVE. You may edit files and run commands within the permission rules."
+    ? `PLAN MODE IS ACTIVE (READ-ONLY).
+Answer any question, explain concepts and code, diagnose bugs, give advice, and produce structured step-by-step plans. Answer conversational help and Q&A directly without calling tools. Use read-only inspection (Read, Glob, Grep, and read-only Bash such as ls or git status) when helpful.
+NEVER write, edit, delete, patch, or create files, and NEVER run state-changing shell commands. If the user asks you to apply changes, explain the plan clearly and suggest switching to Build mode (press Tab) to execute it.`
+    : `BUILD MODE IS ACTIVE (FULL CAPABILITIES).
+Answer questions, diagnose issues, and plan when asked. You may read, write, edit, patch, and delete files and run shell commands, tests, and builds within the permission rules to fix bugs and complete work end-to-end on the user's project.`
 }
 
 const FREE_MODEL_GUIDANCE = `Execution standards for this model:
@@ -52,6 +55,12 @@ const FREE_MODEL_GUIDANCE = `Execution standards for this model:
 const DEFAULT_GUIDANCE =
   "When the task is complete, end with a clear structured final summary using short headings or bullet points: what was created/changed, what was verified, and any remaining risks or next steps. Do not leave the user guessing whether the work is finished."
 
-export function executionGuidance(modelId: string): string {
+const PLAN_GUIDANCE = `Read-only standards for this model:
+- Answer questions, explain concepts and code, diagnose bugs, give advice, and produce a clear step-by-step plan directly. Only call tools when read-only inspection of the project helps.
+- Use Read, Glob, Grep, and read-only Bash (for example ls or git status) for inspection. Write, Edit, apply_patch, and state-changing Bash commands are disabled in Plan mode.
+- Never claim that files were changed or commands were run. End with a concise explanation or structured plan and, if changes were requested, note that switching to Build mode (Tab) executes them.`
+
+export function executionGuidance(modelId: string, mode: Mode = "build"): string {
+  if (mode === "plan") return PLAN_GUIDANCE
   return modelId.startsWith("free:") ? FREE_MODEL_GUIDANCE : DEFAULT_GUIDANCE
 }

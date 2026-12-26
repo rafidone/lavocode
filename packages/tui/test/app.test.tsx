@@ -1687,4 +1687,101 @@ describe("App render smoke", () => {
       await setup.dispose()
     }
   }, 30_000)
+
+  test("Tab switches mode, syncs agentId, and sends mode with prompts", async () => {
+    const setModeCalls: Array<{ id: string; mode: "build" | "plan" }> = []
+    const promptCalls: Array<{ id: string; input: { text: string; agentId?: string; mode?: string } }> = []
+    const modeClient: TuiClient = {
+      ...client,
+      setMode: async (id, input) => {
+        setModeCalls.push({ id, mode: input.mode })
+        return { ...session, id, mode: input.mode, agentId: input.mode }
+      },
+      prompt: async (id, input) => {
+        promptCalls.push({ id, input })
+        return { ...session, id, mode: input.mode ?? "plan", agentId: input.mode ?? "plan" }
+      },
+    }
+    const setup = await renderSetup({ status: "Ready", blocks: [] }, 120, 30, modeClient)
+    try {
+      expect(setup.captureCharFrame()).toContain("BUILD")
+      setup.mockInput.pressTab()
+      for (let i = 0; i < 40 && !setup.captureCharFrame().includes("PLAN"); i++) {
+        await Bun.sleep(25)
+        await setup.flush()
+      }
+      expect(setModeCalls).toEqual([{ id: session.id, mode: "plan" }])
+      expect(setup.captureCharFrame()).toContain("PLAN")
+
+      await setup.mockInput.typeText("Explain this codebase")
+      await setup.flush()
+      setup.mockInput.pressEnter()
+      for (let i = 0; i < 40 && promptCalls.length === 0; i++) {
+        await Bun.sleep(25)
+        await setup.flush()
+      }
+      expect(promptCalls).toHaveLength(1)
+      expect(promptCalls[0]).toMatchObject({
+        id: session.id,
+        input: { text: "Explain this codebase", mode: "plan", agentId: "plan" },
+      })
+    } finally {
+      await setup.dispose()
+    }
+  }, 30_000)
+
+  test("blocks Tab mode switching while a run is busy", async () => {
+    let setModeCalls = 0
+    const busyClient: TuiClient = {
+      ...client,
+      setMode: async () => {
+        setModeCalls++
+        return session
+      },
+    }
+    const setup = await renderSetup({ status: "Working", busy: true, blocks: [] }, 120, 30, busyClient)
+    try {
+      setup.mockInput.pressTab()
+      await Bun.sleep(120)
+      await setup.flush()
+      expect(setModeCalls).toBe(0)
+      expect(setup.captureCharFrame()).toContain("Interrupt the current run before switching modes.")
+      expect(setup.captureCharFrame()).toContain("BUILD")
+    } finally {
+      await setup.dispose()
+    }
+  }, 30_000)
+
+  test("agent.mode.changed events sync mode and agentId for subsequent prompts", async () => {
+    const promptCalls: Array<{ text: string; agentId?: string; mode?: string }> = []
+    const eventClient: TuiClient = {
+      ...client,
+      events: async function* () {
+        yield { type: "agent.mode.changed", sessionId: session.id, mode: "plan" } satisfies Event
+      },
+      prompt: async (_id, input) => {
+        promptCalls.push(input)
+        return { ...session, mode: "plan", agentId: "plan" }
+      },
+    }
+    const setup = await renderSetup({ status: "Ready", blocks: [] }, 120, 30, eventClient)
+    try {
+      for (let i = 0; i < 40 && !setup.captureCharFrame().includes("PLAN"); i++) {
+        await Bun.sleep(25)
+        await setup.flush()
+      }
+      expect(setup.captureCharFrame()).toContain("PLAN")
+
+      await setup.mockInput.typeText("What are the guardrails?")
+      await setup.flush()
+      setup.mockInput.pressEnter()
+      for (let i = 0; i < 40 && promptCalls.length === 0; i++) {
+        await Bun.sleep(25)
+        await setup.flush()
+      }
+      expect(promptCalls[0]).toMatchObject({ text: "What are the guardrails?", mode: "plan", agentId: "plan" })
+    } finally {
+      await setup.dispose()
+    }
+  }, 30_000)
 })

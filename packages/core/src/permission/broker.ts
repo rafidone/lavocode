@@ -19,8 +19,11 @@ export class PermissionBroker {
     private readonly bus: EventBus,
   ) {}
 
-  async request(input: Omit<PermissionRequest, "id" | "createdAt">): Promise<PermissionAnswer> {
-    const mode = this.store.getSession(input.sessionId)?.mode ?? "build"
+  async request(
+    input: Omit<PermissionRequest, "id" | "createdAt">,
+    requestedMode?: "build" | "plan",
+  ): Promise<PermissionAnswer> {
+    const mode = requestedMode ?? this.store.getSession(input.sessionId)?.mode ?? "build"
     const decision = evaluatePermission(this.config, this.store, input, mode)
     const answer: PermissionAnswer = { id: newId("per"), decision, remember: false }
     if (decision !== "ask") {

@@ -2351,7 +2351,11 @@ export function App(props: AppProps) {
         setOpenSessionIds((current) => [created.id, ...current.filter((id) => id !== created.id)])
         setSessionsCache((current) => [created, ...current.filter((item) => item.id !== created.id)])
       } else {
-        await props.client.prompt(sessionId(), { text: promptTextValue, agentId: general ? "general" : agentId() })
+        await props.client.prompt(sessionId(), {
+          text: promptTextValue,
+          agentId: general ? "general" : agentId(),
+          mode: mode(),
+        })
       }
     } catch (error) {
       finishRun("error")
@@ -2362,17 +2366,26 @@ export function App(props: AppProps) {
   const setModeTo = async (next: Mode) => {
     const previous = mode()
     if (next === previous) return
+    if (busy()) {
+      systemBlock("Interrupt the current run before switching modes.", "error")
+      return
+    }
     setMode(next)
+    setAgentId(next)
     setStatus(`${next} mode`)
     if (isDraft()) {
-      setSession({ ...session(), mode: next })
+      setSession({ ...session(), mode: next, agentId: next })
       return
     }
     try {
       const updated = await props.client.setMode(sessionId(), { mode: next })
       setSession(updated)
+      setMode(updated.mode)
+      setAgentId(updated.agentId)
     } catch (error) {
       setMode(previous)
+      setAgentId(previous)
+      setStatus("Ready")
       systemBlock(`Mode switch failed: ${error instanceof Error ? error.message : String(error)}`, "error")
     }
   }
@@ -2696,6 +2709,8 @@ export function App(props: AppProps) {
         return
       case "agent.mode.changed":
         setMode(event.mode)
+        setAgentId(event.mode)
+        if (!isDraft()) setSession((current) => ({ ...current, mode: event.mode, agentId: event.mode }))
         return
       case "context.updated":
         setContextText(event.text)

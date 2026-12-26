@@ -8,6 +8,7 @@ export type ToolContext = {
   permissions: PermissionBroker
   root: string
   sessionId: string
+  mode?: "build" | "plan"
   signal?: AbortSignal
   call?: { id: string; messageId: string }
   task?: (prompt: string, agentId: string) => Promise<string>
