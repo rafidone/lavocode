@@ -46,6 +46,19 @@ query/fragment tokens are stripped. Credentials belong in
 `LAVOCODE_FIREFLY_API_KEY` (sent as `Authorization: Bearer ...`), not embedded
 in the URL.
 
+### Check readiness from the CLI
+
+```bash
+lavocode firefly   # Firefly readiness + exact setup commands; never prints tokens
+lavocode models    # ready models plus a Firefly Lavocode [official] [not configured] line
+lavocode connect lavocode <url> [api-key]   # validates + persists the endpoint
+```
+
+`Vireonix Auto (Free)`, `FLM Auto (Free)`, `Apiaifree (Free)`, and `Plan` mode
+(`/mode`) work immediately with no Firefly URL. Firefly appears first in `/models`
+as **`Firefly Lavocode`** with `official cloud · not configured` guidance until a
+hosted endpoint is linked.
+
 ### When the endpoint is missing, invalid, or unreachable
 
 Lavocode never crashes. The `/models` picker shows **Firefly Lavocode** as an
@@ -56,6 +69,46 @@ non-http scheme) is reported separately from "not configured", and 401/403
 responses suggest `LAVOCODE_FIREFLY_API_KEY`. Error messages never echo URLs or
 tokens. Other built-in free models, `/connect` providers, and strict `Plan`
 (read-only) / `Build` (approval-gated) separation remain fully usable.
+
+## Exact handoff: Colab/Kaggle -> Lavocode (copy-paste)
+
+**What OpenCode cannot automate:** logging into Google Colab / Kaggle / Hugging
+Face in your browser, accepting a base model license, activating a GPU runtime,
+or creating a protected public tunnel for the notebook server. An AI CLI cannot
+bypass those browser/cloud login steps. Everything below the browser steps is
+handled by the notebook and HTTP scripts with zero local GPU/PyTorch load.
+
+1. **Open the notebook in your browser** (sign in, then enable GPU):
+   - **Colab:** open
+     `https://colab.research.google.com/github/rafidone/lavocode/blob/main/docs/firefly/firefly_colab_kaggle.ipynb`
+     (or `File → Upload notebook` and pick `docs/firefly/firefly_colab_kaggle.ipynb`),
+     then `Runtime → Change runtime type → T4 GPU → Save`.
+   - **Kaggle:** open `https://www.kaggle.com/code/new` → `File → Import Notebook`
+     and pick `docs/firefly/firefly_colab_kaggle.ipynb`, then
+     `Settings → Accelerator → GPU T4 (x1)`.
+   - In Colab/Kaggle **Secrets**, add `HF_TOKEN` only if you want to publish to
+     Hugging Face (optional), and `FIREFLY_TUNNEL_TOKEN` if you protect the
+     tunnel. Never paste tokens into notebook cells or commit them.
+2. **Run all cells** (`Runtime → Run all` in Colab, `Run All` in Kaggle). The
+   GPU check, curriculum build, QLoRA training with Drive checkpointing, HF
+   upload, and vLLM OpenAI-compatible `/v1` server all run in the cloud. Copy the
+   `/v1` endpoint URL printed by the serving/tunnel cell (or your Hugging Face
+   Dedicated Inference Endpoint `/v1` URL).
+3. **Link it to Lavocode and smoke-test** (on your laptop, HTTP only):
+
+```bash
+export LAVOCODE_FIREFLY_URL="<your-endpoint-url>/v1"
+export LAVOCODE_FIREFLY_MODEL="firefly"
+export LAVOCODE_FIREFLY_API_KEY="<tunnel-token>"   # omit for a public endpoint
+lavocode firefly                                    # readiness + setup hint
+python3 docs/firefly/smoke_endpoint.py              # GET /models + streamed chat
+python3 docs/firefly/eval_firefly.py                # 10 scored tasks
+```
+
+Inside an open Lavocode TUI, the equivalent persisted command is
+`/connect lavocode <your-endpoint-url>/v1`, then `/models` → **Firefly Lavocode**.
+If you have not done step 2 yet, skip step 3: `Firefly Lavocode` stays visible
+and ready-to-link, while the three free models and `Plan` mode work now.
 
 ## Cloud creation workflow
 

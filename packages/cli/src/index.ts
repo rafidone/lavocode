@@ -25,7 +25,8 @@ Usage:
   lavocode [path]                  Start the terminal UI
   lavocode run "task" [--yes]      Run one task without the UI
   lavocode serve [--port N]        Start the local service
-  lavocode models                  List available models
+  lavocode models                  List available models (including Firefly status)
+  lavocode firefly                 Check Firefly Lavocode readiness and setup
   lavocode connect <provider> <key> Connect a provider
   lavocode doctor                  Show environment diagnostics
   lavocode update                  Update Lavocode
@@ -215,6 +216,16 @@ async function commandServe(rest: string[]) {
   process.on("SIGTERM", () => void shutdown())
 }
 
+const FIREFLY_MODEL_ID = "lavocode:firefly"
+const FIREFLY_SETUP_LINES = [
+  "Set up a cloud endpoint (zero local GPU/PyTorch):",
+  '  export LAVOCODE_FIREFLY_URL="https://your-firefly-endpoint.example/v1"',
+  "  # or inside Lavocode: /connect lavocode https://your-firefly-endpoint.example/v1",
+  "  # optional: LAVOCODE_FIREFLY_MODEL, LAVOCODE_FIREFLY_TIMEOUT_MS, LAVOCODE_FIREFLY_API_KEY",
+  "  python3 docs/firefly/smoke_endpoint.py && python3 docs/firefly/eval_firefly.py",
+  "  Cloud notebook + browser steps: docs/firefly.md",
+]
+
 async function commandModels() {
   await withConnection(process.cwd(), async ({ client }) => {
     const models = await client.models()
@@ -222,12 +233,37 @@ async function commandModels() {
       console.log("No models available. Connect a provider or start Ollama.")
       return
     }
-    const width = Math.max(...models.map((model) => model.id.length))
+    const width = Math.max(...models.map((model) => model.id.length), FIREFLY_MODEL_ID.length)
     for (const model of models) {
       const status = model.status ?? "unknown"
       const message = model.statusMessage && status !== "ready" ? ` - ${model.statusMessage}` : ""
       console.log(`${model.id.padEnd(width)}  ${model.name}  [${model.costTier}] [${status}]${message}`)
     }
+    if (!models.some((model) => model.id === FIREFLY_MODEL_ID)) {
+      console.log(`${FIREFLY_MODEL_ID.padEnd(width)}  Firefly Lavocode  [official] [not configured]`)
+      console.log("  Set LAVOCODE_FIREFLY_URL or run /connect lavocode <url>; see docs/firefly.md.")
+    }
+  })
+}
+
+async function commandFirefly() {
+  await withConnection(process.cwd(), async ({ client }) => {
+    const models = await client.models()
+    const firefly = models.find((model) => model.id === FIREFLY_MODEL_ID)
+    const freeModels = models
+      .filter((model) => model.status === "ready" && model.costTier === "free" && !model.official)
+      .map((model) => model.name)
+    console.log(`Firefly Lavocode (${FIREFLY_MODEL_ID})   ${firefly ? "ready" : "not configured"}`)
+    if (firefly) {
+      console.log("Select it in the TUI with /models (official, no Free badge).")
+      console.log("Validate the endpoint: python3 docs/firefly/smoke_endpoint.py")
+      console.log("Scored eval:           python3 docs/firefly/eval_firefly.py")
+    } else {
+      for (const line of FIREFLY_SETUP_LINES) console.log(line)
+    }
+    console.log(
+      `Ready now without Firefly: ${freeModels.join(", ") || "Vireonix Auto (Free), FLM Auto (Free), Apiaifree (Free)"} + Plan mode (/mode).`,
+    )
   })
 }
 
@@ -241,13 +277,31 @@ async function commandConnect(rest: string[]) {
     process.exitCode = 1
     return
   }
-  let apiKey = rest[1]
-  if (!apiKey && !["lavocode", "ollama"].includes(parsed.data)) {
-    apiKey = await askSecret(`API key for ${parsed.data}: `)
+  const isURLProvider = parsed.data === "lavocode" || parsed.data === "ollama"
+  const value = rest[1]
+  if (isURLProvider && !value) {
+    console.error(`Usage: lavocode connect ${parsed.data} <url>${parsed.data === "lavocode" ? " [api-key]" : ""}`)
+    process.exitCode = 1
+    return
   }
+  let apiKey = isURLProvider ? rest[2] : value
+  if (!apiKey && !isURLProvider) apiKey = await askSecret(`API key for ${parsed.data}: `)
+  if (!apiKey && parsed.data === "lavocode") apiKey = process.env.LAVOCODE_FIREFLY_API_KEY?.trim()
   await withConnection(process.cwd(), async ({ client }) => {
-    await client.connect({ provider: parsed.data, apiKey: apiKey || undefined })
-    console.log(`Connected ${parsed.data}`)
+    try {
+      await client.connect({
+        provider: parsed.data,
+        ...(isURLProvider ? { baseURL: value } : {}),
+        ...(apiKey ? { apiKey } : {}),
+      })
+      console.log(`Connected ${parsed.data}`)
+      if (parsed.data === "lavocode") {
+        console.log("Select Firefly Lavocode with /models, then run python3 docs/firefly/smoke_endpoint.py")
+      }
+    } catch (error) {
+      console.error(error instanceof Error ? error.message : String(error))
+      process.exitCode = 1
+    }
   })
 }
 
@@ -331,6 +385,9 @@ async function commandDoctor() {
         const models = await client.models()
         console.log(`gateway      ${config.gatewayURL}`)
         console.log(`models       ${models.length}`)
+        console.log(
+          `firefly      ${models.some((model) => model.id === FIREFLY_MODEL_ID) ? "ready" : "not configured (run lavocode firefly)"}`,
+        )
         console.log(`providers    ${Object.keys(config.providers).join(", ")}`)
       } catch (error) {
         console.log(`api          error: ${error instanceof Error ? error.message : String(error)}`)
@@ -371,6 +428,7 @@ async function main() {
 
   if (command === "serve") return commandServe(rest)
   if (command === "models") return commandModels()
+  if (command === "firefly") return commandFirefly()
   if (command === "connect") return commandConnect(rest)
   if (command === "run") return commandRun(rest)
   if (command === "doctor") return commandDoctor()

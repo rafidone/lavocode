@@ -1698,7 +1698,7 @@ export function App(props: AppProps) {
           value: FIREFLY_MODEL_ID,
           hint: "official · not configured",
           description:
-            "Set LAVOCODE_FIREFLY_URL or /connect lavocode <url>; docs/firefly.md. Other models + Plan mode work.",
+            "Set LAVOCODE_FIREFLY_URL or /connect lavocode <url>; docs/firefly.md. Vireonix/FLM/Apiaifree (Free) + Plan mode work.",
           section: "Lavocode · unconfigured",
           disabled: true,
         })
