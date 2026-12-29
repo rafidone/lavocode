@@ -9,7 +9,14 @@ import {
 import { withTimeoutSignal, streamTimeoutMs } from "./abort.js"
 import { anthropic } from "./anthropic.js"
 import { catalogFor, isCuratedModel, MODEL_CATALOG } from "./catalog.js"
-import { fireflyEndpointKey, fireflyReadiness, fireflyStream, fireflyUnavailableMessage } from "./firefly.js"
+import {
+  FIREFLY_CONNECT_HINT,
+  fireflyEndpointKey,
+  fireflyReadiness,
+  fireflyStream,
+  fireflyUnavailableMessage,
+  normalizeFireflyBaseURL,
+} from "./firefly.js"
 import { gemini } from "./gemini.js"
 import { ollama } from "./ollama.js"
 import { openAICompatible } from "./openai-compatible.js"
@@ -96,22 +103,23 @@ async function readinessFor(provider: ProviderId, config: Config, model?: ModelI
     return fireflyReadiness(config)
   }
   if (provider === "lavocode") {
-    const gateway = config.gatewayURL.replace(/\/$/, "")
+    const rawGateway = config.gatewayURL.replace(/\/$/, "")
+    const gateway = normalizeFireflyBaseURL(config.gatewayURL) ?? rawGateway
     return cachedReadiness(`lavocode:${gateway}`, async () => {
       try {
-        const response = await fetch(`${gateway}/v1/models`, {
+        const response = await fetch(`${gateway}/models`, {
           signal: AbortSignal.timeout(MODEL_FETCH_TIMEOUT_MS),
         })
         return response.ok
           ? { status: "ready", message: "Lavocode gateway ready" }
           : {
               status: "unavailable",
-              message: `Lavocode gateway at ${gateway} is unreachable (HTTP ${response.status}).`,
+              message: `Lavocode gateway at ${rawGateway} is unreachable (HTTP ${response.status}).`,
             }
       } catch {
         return {
           status: "unavailable",
-          message: `Lavocode gateway at ${gateway} is unreachable. Run /connect lavocode <url>.`,
+          message: `Lavocode gateway at ${rawGateway} is unreachable. Run /connect lavocode <url>.`,
         }
       }
     })
@@ -429,12 +437,29 @@ async function probeConnection(input: ConnectionInput, candidate: Config): Promi
   const base = (input.baseURL ?? "").replace(/\/$/, "")
   try {
     if (input.provider === "lavocode") {
-      const response = await fetch(`${base || candidate.gatewayURL.replace(/\/$/, "")}/v1/models`, {
+      const raw = input.baseURL || candidate.gatewayURL.replace(/\/$/, "")
+      const normalized = normalizeFireflyBaseURL(raw)
+      if (!normalized) {
+        return {
+          ok: false,
+          message:
+            "Invalid Lavocode endpoint URL. " +
+            "Pass an http(s) OpenAI-compatible /v1 URL without embedded credentials. " +
+            FIREFLY_CONNECT_HINT,
+        }
+      }
+      const response = await fetch(`${normalized}/models`, {
+        headers: candidate.providers.lavocode?.apiKey
+          ? { authorization: `Bearer ${candidate.providers.lavocode.apiKey}` }
+          : {},
         signal: AbortSignal.timeout(CONNECTION_TIMEOUT_MS),
       })
       return response.ok
-        ? { ok: true, message: "Lavocode gateway reachable" }
-        : { ok: false, message: `Lavocode gateway returned HTTP ${response.status}. Check the URL and try again.` }
+        ? { ok: true, message: "Firefly Lavocode hosted endpoint reachable (select it with /models)" }
+        : {
+            ok: false,
+            message: `Firefly Lavocode endpoint returned HTTP ${response.status}. Check the URL and LAVOCODE_FIREFLY_API_KEY, then try again.`,
+          }
     }
     if (input.provider === "free") {
       return { ok: true, message: "Built-in free models are ready (no API key required)." }

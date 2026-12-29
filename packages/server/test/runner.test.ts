@@ -505,6 +505,7 @@ describe("SessionRunner", () => {
     )
     expect(raised?.message).toContain("Firefly Lavocode")
     expect(raised?.message).toContain("LAVOCODE_FIREFLY_URL")
+    expect(raised?.message).toContain("/connect lavocode <")
     expect(raised?.message).toContain("Plan mode")
     expect(store.getSession(session.id)?.status).toBe("error")
     expect(store.getSession(session.id)?.mode).toBe("plan")

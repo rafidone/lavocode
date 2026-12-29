@@ -46,8 +46,14 @@ the cloud runtime before uploading.
   `bf16` compute, `paged_adamw_8bit`, and double quantization.
 - Checkpointing: periodic adapter checkpoints written to Google Drive so runtime
   disconnects do not lose progress.
-- Data: coding + bilingual Bangla/English instruction pairs. Document source,
+- Data: structured task suites from `docs/firefly/task_suites.jsonl` built with
+  `docs/firefly/build_curriculum.py` — Bangla/English Q&A, debugging, code
+  explanation, diff/patch reasoning, and safe refusal/redaction — optionally
+  mixed with a licensed Hugging Face instruction dataset. Document source,
   license, filtering, and decontamination here before publishing.
+- Evaluation: `docs/firefly/smoke_endpoint.py` and `docs/firefly/eval_firefly.py`
+  (see `docs/firefly/EVAL_TASKS.md`) check bilingual output, code fixes, diff
+  risk, and refusal/redaction against the served endpoint.
 - No local laptop training or inference is required or supported by Lavocode.
 
 ## Serving with Lavocode

@@ -1696,8 +1696,9 @@ export function App(props: AppProps) {
         options.unshift({
           label: "Firefly Lavocode",
           value: FIREFLY_MODEL_ID,
-          hint: "not configured",
-          description: "Set LAVOCODE_FIREFLY_URL (docs/firefly.md); other models + Plan mode work.",
+          hint: "official · not configured",
+          description:
+            "Set LAVOCODE_FIREFLY_URL or /connect lavocode <url>; docs/firefly.md. Other models + Plan mode work.",
           section: "Lavocode · unconfigured",
           disabled: true,
         })

@@ -6,25 +6,25 @@ weight storage, or heavy inference on your laptop**.
 
 ## Three-part split
 
-| Part           | Where it runs         | Responsibility                                                                                                              |
-| -------------- | --------------------- | --------------------------------------------------------------------------------------------------------------------------- |
-| **1. Compute** | Google Colab / Kaggle | CPU/GPU check, QLoRA/LoRA fine-tuning, checkpointing to Google Drive, serving through an OpenAI-compatible server or tunnel |
-| **2. Storage** | Hugging Face Hub      | Base model, tokenizer, LoRA adapter / merged quantized checkpoints, model card                                              |
-| **3. Client**  | Lavocode CLI/TUI      | Official `lavocode:firefly` catalog entry, endpoint resolution, streaming chat and tool calls                               |
+| Part           | Where it runs         | Responsibility                                                                                                                |
+| -------------- | --------------------- | ----------------------------------------------------------------------------------------------------------------------------- |
+| **1. Compute** | Google Colab / Kaggle | Compact base selection, QLoRA/LoRA fine-tuning, Drive checkpointing, OpenAI-compatible `/v1/chat/completions` server + tunnel |
+| **2. Storage** | Hugging Face Hub      | Base model, tokenizer, LoRA adapter / merged quantized checkpoints, model card                                                |
+| **3. Client**  | Lavocode CLI/TUI      | Official `lavocode:firefly` catalog entry, endpoint validation, auth headers, streaming chat and tool calls                   |
 
 Nothing in this repository downloads model weights, runs PyTorch, or trains on
 your machine. Lavocode only talks to an HTTP endpoint you configure.
 
-## Client configuration
+## Connect a hosted endpoint
 
-Firefly is registered in the curated model catalog as `lavocode:firefly` with
-`official: true`, `provider: "lavocode"`, and rendered in the TUI as
-**`Firefly Lavocode`** (no `Free` badge). It does not require `/connect` or a
-third-party API key.
+Firefly is registered as `lavocode:firefly` with `official: true`,
+`provider: "lavocode"`, and rendered in the TUI as **`Firefly Lavocode`** (no
+`Free` badge). It requires no third-party API key to register.
 
-Point the official client at your hosted endpoint using environment variables:
+Two equivalent ways to wire the endpoint:
 
 ```bash
+# 1. Environment variables (per shell or .env)
 export LAVOCODE_FIREFLY_URL="https://your-firefly-endpoint.example/v1"
 export LAVOCODE_FIREFLY_MODEL="firefly"                 # optional, default: firefly
 export LAVOCODE_FIREFLY_TIMEOUT_MS="30000"              # optional request timeout in ms
@@ -32,44 +32,71 @@ export LAVOCODE_FIREFLY_API_KEY="..."                   # optional, for protecte
 lavocode
 ```
 
-`LAVOCODE_FIREFLY_URL` accepts an OpenAI-compatible base such as
-`https://router.huggingface.co/v1`, a Hugging Face Inference Endpoint `/v1`
-URL, or a Colab/Kaggle tunnel root. A trailing `/chat/completions` is
-normalized automatically. You can also set `providers.lavocode.baseURL` via
-`/connect lavocode <url>` instead of the env var.
+```text
+# 2. From inside Lavocode (persisted in ~/.lavocode/config.json)
+/connect lavocode https://your-firefly-endpoint.example/v1
+# then select Firefly Lavocode with /models
+```
 
-Select **Firefly Lavocode** with `/models` (or `ctrl+x m`). Model selection and
-home-page state stay synchronized with `provider: "lavocode"` and persist across
-sessions.
+`LAVOCODE_FIREFLY_URL` accepts an OpenAI-compatible `/v1` base such as
+`https://router.huggingface.co/v1`, a Hugging Face Dedicated Inference Endpoint
+`/v1` URL, or a protected Colab/Kaggle tunnel root. A trailing
+`/chat/completions` and missing `/v1` are normalized automatically, and URL
+query/fragment tokens are stripped. Credentials belong in
+`LAVOCODE_FIREFLY_API_KEY` (sent as `Authorization: Bearer ...`), not embedded
+in the URL.
 
-### When the endpoint is not live or configured
+### When the endpoint is missing, invalid, or unreachable
 
-If `LAVOCODE_FIREFLY_URL` is unset or the endpoint cannot be reached, Lavocode
-does not crash. The `/models` picker lists Firefly as an unconfigured official
-model, and prompting it returns a friendly, actionable message explaining how to
-point it to a hosted endpoint. Other built-in free models, `/connect` providers,
-and strict `Plan` (read-only) / `Build` (execution) mode separation remain fully
-usable.
+Lavocode never crashes. The `/models` picker shows **Firefly Lavocode** as an
+unconfigured official entry with setup guidance, and prompting it returns an
+actionable message pointing to `LAVOCODE_FIREFLY_URL`, `/connect lavocode <url>`,
+and `docs/firefly.md`. An invalid URL (for example embedded credentials or a
+non-http scheme) is reported separately from "not configured", and 401/403
+responses suggest `LAVOCODE_FIREFLY_API_KEY`. Error messages never echo URLs or
+tokens. Other built-in free models, `/connect` providers, and strict `Plan`
+(read-only) / `Build` (approval-gated) separation remain fully usable.
 
 ## Cloud creation workflow
 
 1. **Colab / Kaggle (compute):** Open
    [`docs/firefly/firefly_colab_kaggle.ipynb`](firefly/firefly_colab_kaggle.ipynb)
-   in Google Colab or Kaggle Notebooks. Enable a GPU (T4 is enough for 4-bit
-   QLoRA), authenticate Google Drive, and run the CPU/GPU check first. The
-   notebook trains a LoRA adapter for coding + Bangla/English instruction data
-   and writes periodic checkpoints to Google Drive so a runtime disconnect never
-   loses progress.
-2. **Hugging Face (storage):** Push the tokenizer, adapter, and merged/quantized
-   checkpoint using [`docs/firefly/upload_to_hf.py`](firefly/upload_to_hf.py)
-   with a token supplied by Colab/Kaggle secrets. Fill in
-   [`docs/firefly/MODEL_CARD.md`](firefly/MODEL_CARD.md) as the repository
-   `README.md`.
-3. **Lavocode official endpoint (client):** Serve the model through a hosted
-   OpenAI-compatible runtime - for example a Hugging Face Dedicated Inference
-   Endpoint, HF Router (`https://router.huggingface.co/v1` with
-   `LAVOCODE_FIREFLY_MODEL=<repo-id>`), or a Colab/Kaggle tunnel running
-   vLLM/TGI. Set `LAVOCODE_FIREFLY_URL` and select `Firefly Lavocode`.
+   in Google Colab or Kaggle Notebooks with a GPU (T4 is enough for 3B 4-bit
+   QLoRA). The notebook:
+   - lets you pick a compact bilingual+coding HF base (default
+     `Qwen/Qwen2.5-Coder-3B-Instruct`, plus 1.5B/3B and gated Gemma 2B options);
+   - checks GPU/VRAM and mounts Google Drive (Colab) or `/kaggle/working`
+     (Kaggle) for checkpoints with automatic resume;
+   - builds a structured curriculum via
+     [`docs/firefly/build_curriculum.py`](firefly/build_curriculum.py) from
+     [`docs/firefly/task_suites.jsonl`](firefly/task_suites.jsonl) —
+     Bangla/English Q&A, debugging, code explanation, diff/patch reasoning, and
+     safe refusal/redaction — optionally mixed with a licensed HF dataset;
+   - runs QLoRA with periodic checkpointing, exports the adapter and an optional
+     merged 4-bit checkpoint, publishes via
+     [`docs/firefly/upload_to_hf.py`](firefly/upload_to_hf.py) with the rendered
+     [`docs/firefly/MODEL_CARD.md`](firefly/MODEL_CARD.md), and launches a
+     vLLM OpenAI-compatible `/v1` server.
+2. **Hugging Face (storage):** Tokens come from Colab/Kaggle secrets. Run
+   `python3 docs/firefly/upload_to_hf.py --dry-run` before publishing to verify
+   files and model card locally in the cloud runtime; sensitive files
+   (`.env`, `*.key`, `*.pem`, `*.p12`, `*.pfx`) are refused.
+3. **Lavocode (client):** Expose the server with a protected tunnel or use a
+   Hugging Face Dedicated Inference Endpoint / HF Router, set
+   `LAVOCODE_FIREFLY_URL` (and `LAVOCODE_FIREFLY_API_KEY` for protected
+   tunnels), and select **Firefly Lavocode** with `/models`.
+
+## Health and evaluation
+
+Both scripts are HTTP-only (stdlib, no laptop inference):
+
+```bash
+python3 docs/firefly/smoke_endpoint.py   # GET /models + one streamed chat completion
+python3 docs/firefly/eval_firefly.py     # 10 scored coding + Bangla/English + safety tasks
+```
+
+See [`docs/firefly/EVAL_TASKS.md`](firefly/EVAL_TASKS.md) for prompts, rubric,
+and a manual Lavocode end-to-end checklist.
 
 ## Repository hygiene
 

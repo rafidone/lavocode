@@ -22,3 +22,6 @@ npm/lavocode-*/bin/lavocode-tui.exe
 *.zip
 .lavocode/
 .lavocode-local/
+
+__pycache__/
+*.pyc

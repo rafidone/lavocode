@@ -7,6 +7,8 @@ import { ollama } from "../src/ollama.js"
 import {
   checkConnection,
   clearModelCache,
+  fireflyEndpoint,
+  fireflySetupError,
   listModels,
   listReadyModels,
   normalizeFireflyBaseURL,
@@ -884,6 +886,7 @@ describe("Firefly official model", () => {
   const friendlyMessageAssertions = (message: string) => {
     expect(message).toContain("Firefly Lavocode")
     expect(message).toMatch(/LAVOCODE_FIREFLY_URL/)
+    expect(message).toContain("/connect lavocode <")
     expect(message).toContain("docs/firefly.md")
     expect(message).toMatch(/Plan mode/i)
     expect(message).toMatch(/\/models/)
@@ -1040,6 +1043,123 @@ describe("Firefly official model", () => {
       expect((await listModels(config)).find((model) => model.id === "lavocode:firefly")?.status).toBe("ready")
       delete process.env.LAVOCODE_FIREFLY_URL
       expect((await listModels(config)).find((model) => model.id === "lavocode:firefly")?.status).toBe("unconfigured")
+    } finally {
+      server.stop(true)
+    }
+  })
+
+  test("validates endpoint URLs and distinguishes invalid config from not configured", async () => {
+    const config = defaultConfig()
+    expect(normalizeFireflyBaseURL("https://host.example/v1")).toBe("https://host.example/v1")
+    expect(normalizeFireflyBaseURL("https://host.example/")).toBe("https://host.example/v1")
+    expect(normalizeFireflyBaseURL("https://host.example/v1/chat/completions?token=secret")).toBe(
+      "https://host.example/v1",
+    )
+    expect(normalizeFireflyBaseURL("https://host.example/chat/completions")).toBe("https://host.example/v1")
+    expect(normalizeFireflyBaseURL("https://user:pass@host.example/v1")).toBeUndefined()
+    expect(normalizeFireflyBaseURL("ftp://host.example/v1")).toBeUndefined()
+    expect(normalizeFireflyBaseURL("not-a-url")).toBeUndefined()
+    expect(fireflySetupError(config)).toBeUndefined()
+
+    process.env.LAVOCODE_FIREFLY_URL = "https://user:supersecret@host.example/v1"
+    const invalid = fireflySetupError(config) ?? ""
+    expect(invalid).toContain("invalid")
+    expect(invalid).not.toContain("supersecret")
+    expect(fireflyEndpoint(config)).toBeUndefined()
+    const firefly = (await listModels(config)).find((model) => model.id === "lavocode:firefly")!
+    expect(firefly.status).toBe("unavailable")
+    expect(firefly.statusMessage).toContain("invalid")
+    expect(firefly.statusMessage).not.toContain("supersecret")
+
+    const chunks = await chunksFor("lavocode:firefly", config)
+    expect(chunks.some((chunk) => chunk.type === "error" && chunk.message.includes("invalid"))).toBe(true)
+  })
+
+  test("sends auth headers on readiness probes and explains 401/403 responses", async () => {
+    const seenAuth: Array<string | undefined> = []
+    const server = Bun.serve({
+      port: 0,
+      fetch(request) {
+        seenAuth.push(request.headers.get("authorization") ?? undefined)
+        if (request.headers.get("authorization") !== "Bearer hosted-token") {
+          return new Response("unauthorized", { status: 401 })
+        }
+        return Response.json({ data: [{ id: "firefly" }] })
+      },
+    })
+    try {
+      process.env.LAVOCODE_FIREFLY_URL = `${server.url}/v1`
+      const config = defaultConfig()
+      const blocked = (await listModels(config)).find((model) => model.id === "lavocode:firefly")!
+      expect(blocked.status).toBe("unavailable")
+      expect(blocked.statusMessage).toContain("LAVOCODE_FIREFLY_API_KEY")
+      expect(seenAuth.at(-1)).toBeUndefined()
+
+      process.env.LAVOCODE_FIREFLY_API_KEY = "hosted-token"
+      clearModelCache()
+      const ready = (await listModels(config)).find((model) => model.id === "lavocode:firefly")!
+      expect(ready.status).toBe("ready")
+      expect(seenAuth.at(-1)).toBe("Bearer hosted-token")
+    } finally {
+      server.stop(true)
+    }
+  })
+
+  test("/connect lavocode normalizes a /v1 URL and refuses malformed URLs", async () => {
+    const paths: string[] = []
+    const server = Bun.serve({
+      port: 0,
+      fetch(request) {
+        paths.push(new URL(request.url).pathname)
+        return Response.json({ data: [{ id: "firefly" }] })
+      },
+    })
+    try {
+      const config = defaultConfig()
+      const ok = await checkConnection(config, { provider: "lavocode", baseURL: `${server.url}/v1` })
+      expect(ok.ok).toBe(true)
+      expect(ok.message).toContain("Firefly Lavocode")
+      expect(ok.models.some((model) => model.id === "lavocode:firefly" && model.status === "ready")).toBe(true)
+      expect(paths.length).toBeGreaterThan(0)
+      expect(paths.every((path) => path === "/v1/models")).toBe(true)
+
+      const bad = await checkConnection(config, { provider: "lavocode", baseURL: "https://user:pass@host.example/v1" })
+      expect(bad.ok).toBe(false)
+      expect(bad.message).toContain("Invalid Lavocode endpoint URL")
+      expect(bad.message).not.toContain("pass")
+    } finally {
+      server.stop(true)
+    }
+  })
+
+  test("resolves a Firefly endpoint from lavocode provider config and streams tool calls", async () => {
+    const requests: string[] = []
+    const server = Bun.serve({
+      port: 0,
+      async fetch(request) {
+        const url = new URL(request.url)
+        if (url.pathname === "/v1/chat/completions") {
+          const body = (await request.json()) as { stream?: boolean }
+          requests.push(`/v1/chat/completions stream=${body.stream}`)
+          return new Response(
+            `data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_1","type":"function","function":{"name":"read","arguments":"{\\"path\\":\\"README.md\\"}"}}]}}]}\n\n` +
+              `data: {"choices":[{"delta":{},"finish_reason":"tool_calls"}]}\n\ndata: [DONE]\n\n`,
+            { headers: { "content-type": "text/event-stream" } },
+          )
+        }
+        return Response.json({ data: [{ id: "firefly" }] })
+      },
+    })
+    try {
+      const config = defaultConfig()
+      config.providers.lavocode = { enabled: true, baseURL: `${server.url}/v1/chat/completions` }
+      expect(fireflyEndpoint(config)?.source).toBe("lavocode-config")
+      expect((await listModels(config)).find((model) => model.id === "lavocode:firefly")?.status).toBe("ready")
+      const chunks = await chunksFor("lavocode:firefly", config)
+      expect(chunks).toContainEqual({ type: "tool_call.start", id: "call_1", name: "read" })
+      expect(chunks).toContainEqual({ type: "tool_call.end", id: "call_1" })
+      expect(chunks.some((chunk) => chunk.type === "finish" && chunk.reason === "tool_calls")).toBe(true)
+      expect(requests).toEqual(["/v1/chat/completions stream=true"])
     } finally {
       server.stop(true)
     }

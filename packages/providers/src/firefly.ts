@@ -18,14 +18,15 @@ export type FireflyEndpoint = {
   source: "env" | "lavocode-config"
 }
 
-const FIREFLY_SETUP_HINT =
-  "Set LAVOCODE_FIREFLY_URL to a hosted OpenAI-compatible endpoint (for example " +
-  "https://router.huggingface.co/v1 or your Google Colab/Kaggle tunnel /v1), optionally " +
-  "LAVOCODE_FIREFLY_MODEL and LAVOCODE_FIREFLY_TIMEOUT_MS; see docs/firefly.md for the " +
+export const FIREFLY_CONNECT_HINT =
+  "Set LAVOCODE_FIREFLY_URL to a hosted OpenAI-compatible /v1 endpoint (for example " +
+  "https://router.huggingface.co/v1 or your Google Colab/Kaggle tunnel /v1), or run " +
+  "/connect lavocode <https://.../v1>. Optionally set LAVOCODE_FIREFLY_MODEL, " +
+  "LAVOCODE_FIREFLY_TIMEOUT_MS and LAVOCODE_FIREFLY_API_KEY; see docs/firefly.md for the " +
   "Colab/Kaggle -> Hugging Face -> Lavocode setup. Other built-in free models and Plan mode " +
   "remain usable - use /models to switch models or /mode for read-only planning."
 
-export const FIREFLY_UNCONFIGURED_MESSAGE = `The official Firefly Lavocode cloud endpoint is not live/configured yet. ${FIREFLY_SETUP_HINT}`
+export const FIREFLY_UNCONFIGURED_MESSAGE = `The official Firefly Lavocode cloud endpoint is not live/configured yet. ${FIREFLY_CONNECT_HINT}`
 
 function sanitizeDetail(detail: string): string {
   return detail
@@ -39,7 +40,7 @@ export function fireflyUnavailableMessage(detail?: string): string {
   const suffix = detail?.trim() ? ` (${sanitizeDetail(detail)})` : ""
   return (
     `The official Firefly Lavocode cloud endpoint is not live/configured yet or is unreachable${suffix}. ` +
-    FIREFLY_SETUP_HINT
+    FIREFLY_CONNECT_HINT
   )
 }
 
@@ -54,12 +55,24 @@ export function normalizeFireflyBaseURL(raw: string): string | undefined {
     return undefined
   }
   if (url.protocol !== "http:" && url.protocol !== "https:") return undefined
+  if (!url.hostname || url.username || url.password) return undefined
   const path = url.pathname.replace(/\/+$/, "")
   const base = path.endsWith("/chat/completions") ? path.slice(0, -"/chat/completions".length) : path
-  url.pathname = !base ? "/v1" : base.endsWith("/v1") ? base : `${base}/v1`
+  url.pathname = !base || base === "/chat/completions" ? "/v1" : base.endsWith("/v1") ? base : `${base}/v1`
   url.search = ""
   url.hash = ""
   return url.toString().replace(/\/+$/, "")
+}
+
+/** Distinguish a malformed endpoint URL from an endpoint that simply has not been set. */
+export function fireflySetupError(config: Config): string | undefined {
+  const raw = process.env.LAVOCODE_FIREFLY_URL?.trim() || config.providers.lavocode?.baseURL?.trim()
+  if (!raw || normalizeFireflyBaseURL(raw)) return undefined
+  return (
+    "The Firefly Lavocode endpoint URL is invalid: use an http(s) OpenAI-compatible base or /v1 URL " +
+    '(for example "https://router.huggingface.co/v1"), without embedded credentials. ' +
+    FIREFLY_CONNECT_HINT
+  )
 }
 
 export function fireflyTimeoutMs(): number | undefined {
@@ -97,6 +110,8 @@ export function fireflyEndpointKey(config: Config): string {
 }
 
 export async function fireflyReadiness(config: Config): Promise<FireflyReadiness> {
+  const invalid = fireflySetupError(config)
+  if (invalid) return { status: "unavailable", message: invalid }
   const endpoint = fireflyEndpoint(config)
   if (!endpoint) return { status: "unconfigured", message: FIREFLY_UNCONFIGURED_MESSAGE }
 
@@ -110,7 +125,11 @@ export async function fireflyReadiness(config: Config): Promise<FireflyReadiness
     if (response.ok || response.status === 404) {
       return { status: "ready", message: "Official Firefly Lavocode cloud endpoint ready" }
     }
-    return { status: "unavailable", message: fireflyUnavailableMessage(`HTTP ${response.status}`) }
+    const detail =
+      response.status === 401 || response.status === 403
+        ? `HTTP ${response.status} - set LAVOCODE_FIREFLY_API_KEY for a protected endpoint`
+        : `HTTP ${response.status}`
+    return { status: "unavailable", message: fireflyUnavailableMessage(detail) }
   } catch (error) {
     const detail = endpoint.timeoutMs && controller.signal.aborted ? "request timed out" : "unreachable"
     return {
@@ -127,6 +146,11 @@ export async function* fireflyStream(
   config: Config,
   signal?: AbortSignal,
 ): AsyncGenerator<StreamChunk> {
+  const invalid = fireflySetupError(config)
+  if (invalid) {
+    yield { type: "error", message: invalid }
+    return
+  }
   const endpoint = fireflyEndpoint(config)
   if (!endpoint) {
     yield { type: "error", message: FIREFLY_UNCONFIGURED_MESSAGE }

@@ -520,6 +520,8 @@ describe("App render smoke", () => {
       const frame = setup.captureCharFrame()
       expect(frame).toContain("Firefly Lavocode")
       expect(frame).toContain("LAVOCODE_FIREFLY_URL")
+      expect(frame).toContain("/connect lavocode <url>")
+      expect(frame).toContain("docs/firefly.md")
       expect(frame).toContain("Vireonix Auto (Free)")
     } finally {
       await setup.dispose()
