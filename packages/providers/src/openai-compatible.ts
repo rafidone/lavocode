@@ -1,4 +1,5 @@
 import type { StreamChunk, StreamInput } from "@lavocode/schema"
+import { fireflyUnavailableMessage } from "./firefly.js"
 import { sseLines } from "./sse.js"
 import type { ProviderContext } from "./types.js"
 
@@ -202,7 +203,9 @@ export async function* openAICompatible(ctx: ProviderContext): AsyncGenerator<St
 
   if (!response || !response.ok) {
     const status = response?.status ?? 400
-    if (ctx.provider === "lavocode") {
+    if (ctx.firefly) {
+      yield { type: "error", message: fireflyUnavailableMessage(`HTTP ${status}`) }
+    } else if (ctx.provider === "lavocode") {
       yield {
         type: "error",
         message: `Lavocode gateway at ${ctx.baseURL} is unavailable or misconfigured (HTTP ${status}). Run /connect lavocode <url>. ${parsedMessage || raw}`,

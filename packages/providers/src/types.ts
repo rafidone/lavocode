@@ -15,4 +15,5 @@ export type ProviderContext = {
   config: Config
   signal?: AbortSignal
   headers?: Record<string, string>
+  firefly?: boolean
 }

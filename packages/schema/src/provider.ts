@@ -1,6 +1,8 @@
 import { z } from "zod"
 import { ProviderId } from "./config.js"
 
+export const FIREFLY_MODEL_ID = "lavocode:firefly"
+
 export const ModelInfo = z.object({
   id: z.string(),
   provider: ProviderId,
@@ -9,10 +11,22 @@ export const ModelInfo = z.object({
   tools: z.boolean().default(true),
   reasoning: z.boolean().default(false),
   costTier: z.enum(["free", "paid", "local"]).default("free"),
+  official: z.boolean().optional(),
+  capabilities: z.array(z.string()).optional(),
   status: z.enum(["ready", "unconfigured", "unavailable"]).optional(),
   statusMessage: z.string().optional(),
 })
 export type ModelInfo = z.infer<typeof ModelInfo>
+
+const OFFICIAL_PROVIDER_LABELS: Partial<Record<ProviderId, string>> = {
+  lavocode: "Lavocode",
+}
+
+/** Official models render as `<Model> <Provider>`, e.g. `Firefly Lavocode`. */
+export function displayModelName(model: Pick<ModelInfo, "name" | "provider" | "official">): string {
+  const providerLabel = model.official ? OFFICIAL_PROVIDER_LABELS[model.provider] : undefined
+  return providerLabel ? `${model.name} ${providerLabel}` : model.name
+}
 
 export const MessageContent = z.union([
   z.object({ type: z.literal("text"), text: z.string() }),

@@ -149,6 +149,22 @@ Edit(src/app.ts)
 
 ## Models & Providers
 
+**Firefly Lavocode** is the first built-in official model, rendered as
+`Firefly Lavocode` in the TUI with primary prominence on `Firefly` (no `Free`
+badge). It covers coding and bilingual Bangla/English assistance, and requires
+no `/connect` or third-party API key.
+
+```bash
+export LAVOCODE_FIREFLY_URL="https://your-hosted-firefly-endpoint/v1"
+# optional: LAVOCODE_FIREFLY_MODEL, LAVOCODE_FIREFLY_TIMEOUT_MS, LAVOCODE_FIREFLY_API_KEY
+lavocode
+```
+
+If the official cloud endpoint is not configured or reachable, Lavocode shows a
+friendly actionable message; other built-in free models and `Plan` mode remain
+usable. Training and hosting are offloaded entirely to Google Colab / Kaggle and
+Hugging Face - see [docs/firefly.md](docs/firefly.md).
+
 **Three keyless models are ready at first launch.**
 
 | Model ID             | Notes                              |

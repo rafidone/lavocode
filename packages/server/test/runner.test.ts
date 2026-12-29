@@ -482,6 +482,34 @@ describe("SessionRunner", () => {
     expect(store.getSession(session.id)?.status).toBe("error")
   })
 
+  test("reports a friendly actionable error for an unconfigured Firefly endpoint", async () => {
+    const project = await mkdtemp(join(tmpdir(), "lavocode-runner-project-"))
+    const home = await mkdtemp(join(tmpdir(), "lavocode-runner-home-"))
+    dirs.push(project, home)
+
+    const config = { ...defaultConfig(), defaultModel: "lavocode:firefly" }
+    const bus = new EventBus()
+    const store = new SessionStore(join(home, "test.db"), (event) => bus.publish(event))
+    stores.push(store)
+    const session = store.createSession(project, { modelId: "lavocode:firefly", mode: "plan" })
+    const events: Event[] = []
+    const unsubscribe = bus.subscribe((event) => events.push(event))
+    const permissions = new PermissionBroker(config, store, bus)
+    const runner = new SessionRunner(config, store, bus, permissions)
+
+    await runner.run(session.id, { text: "Explain this project" })
+    unsubscribe()
+
+    const raised = events.find(
+      (event): event is Extract<Event, { type: "error.raised" }> => event.type === "error.raised",
+    )
+    expect(raised?.message).toContain("Firefly Lavocode")
+    expect(raised?.message).toContain("LAVOCODE_FIREFLY_URL")
+    expect(raised?.message).toContain("Plan mode")
+    expect(store.getSession(session.id)?.status).toBe("error")
+    expect(store.getSession(session.id)?.mode).toBe("plan")
+  })
+
   test("publishes provider reasoning deltas and rejects overlapping runs", async () => {
     const project = await mkdtemp(join(tmpdir(), "lavocode-runner-project-"))
     const home = await mkdtemp(join(tmpdir(), "lavocode-runner-home-"))

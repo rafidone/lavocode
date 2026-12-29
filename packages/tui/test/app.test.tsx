@@ -425,6 +425,107 @@ describe("App render smoke", () => {
     expect(keyed).not.toContain("Build · free")
   })
 
+  test("renders official Firefly Lavocode branding without appending Free", async () => {
+    const home = await renderState({ status: "Ready", modelId: "lavocode:firefly", draft: true }, 140, 36)
+    expect(home).toContain("BUILD")
+    expect(home).toContain("Firefly Lavocode")
+    expect(home).not.toContain("Free")
+
+    const fireflyModels: ModelInfo[] = [
+      {
+        id: "lavocode:firefly",
+        provider: "lavocode",
+        name: "Firefly",
+        official: true,
+        capabilities: ["coding", "bilingual-bangla-english"],
+        contextWindow: 128000,
+        tools: true,
+        reasoning: true,
+        costTier: "free",
+        status: "ready",
+        statusMessage: "Official Firefly Lavocode cloud endpoint ready",
+      },
+      ...readyModels,
+    ]
+    const setup = await renderSetup({ status: "Ready", modelId: "lavocode:firefly", draft: true }, 140, 36, {
+      ...client,
+      models: async () => fireflyModels,
+    })
+    try {
+      expect(setup.captureCharFrame()).toContain("Firefly Lavocode")
+      expect(setup.captureCharFrame()).not.toContain("Free")
+    } finally {
+      await setup.dispose()
+    }
+  })
+
+  test("shows official Firefly Lavocode in /models and persists home-screen selection", async () => {
+    let savedDefaultModel: string | undefined
+    const fireflyModels: ModelInfo[] = [
+      {
+        id: "lavocode:firefly",
+        provider: "lavocode",
+        name: "Firefly",
+        official: true,
+        contextWindow: 128000,
+        tools: true,
+        reasoning: true,
+        costTier: "free",
+        status: "ready",
+      },
+      ...readyModels,
+    ]
+    const switchingClient: TuiClient = {
+      ...client,
+      models: async () => fireflyModels,
+      getConfig: async () => defaultConfig(),
+      putConfig: async (config) => {
+        savedDefaultModel = config.defaultModel
+        return config
+      },
+    }
+    const setup = await renderSetup({ status: "Ready", draft: true }, 140, 36, switchingClient)
+    try {
+      await setup.mockInput.typeText("/models")
+      await setup.flush()
+      setup.mockInput.pressEnter()
+      await Bun.sleep(80)
+      await setup.flush()
+      const picker = setup.captureCharFrame()
+      expect(picker).toContain("Firefly Lavocode")
+      expect(picker).toContain("official cloud · ready")
+      expect(picker).toContain("Vireonix Auto (Free)")
+
+      setup.mockInput.pressEnter()
+      await Bun.sleep(80)
+      await setup.flush()
+      expect(savedDefaultModel).toBe("lavocode:firefly")
+      expect(setup.captureCharFrame()).toContain("Firefly Lavocode")
+    } finally {
+      await setup.dispose()
+    }
+  }, 30_000)
+
+  test("lists an unconfigured Firefly Lavocode entry in /models without crashing", async () => {
+    const setup = await renderSetup({ status: "Ready", draft: true }, 140, 36, {
+      ...client,
+      models: async () => readyModels,
+    })
+    try {
+      await setup.mockInput.typeText("/models")
+      await setup.flush()
+      setup.mockInput.pressEnter()
+      await Bun.sleep(80)
+      await setup.flush()
+      const frame = setup.captureCharFrame()
+      expect(frame).toContain("Firefly Lavocode")
+      expect(frame).toContain("LAVOCODE_FIREFLY_URL")
+      expect(frame).toContain("Vireonix Auto (Free)")
+    } finally {
+      await setup.dispose()
+    }
+  }, 30_000)
+
   test("shows busy status without a ticking elapsed timer", async () => {
     const frame = await renderState({ status: "Thinking", busy: true }, 100, 30)
     expect(frame).toContain("Thinking")

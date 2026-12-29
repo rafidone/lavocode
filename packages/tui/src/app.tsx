@@ -13,6 +13,8 @@ import {
 } from "@opentui/core"
 import { render, useKeyboard, useRenderer, useSelectionHandler, useTerminalDimensions } from "@opentui/solid"
 import {
+  displayModelName,
+  FIREFLY_MODEL_ID,
   newId,
   ProviderId,
   VERSION,
@@ -970,6 +972,7 @@ export function App(props: AppProps) {
   })
   const contextPercent = createMemo(() => Math.min(100, Math.round((contextTokens() / 200000) * 100)))
   const fallbackModelName = (id: string) => {
+    if (id === FIREFLY_MODEL_ID || id === "firefly" || id === "lavocode/firefly") return "Firefly Lavocode"
     const names: Record<string, string> = {
       "free:vireonix-auto": "Vireonix Auto (Free)",
       "free:flm-auto": "FLM Auto (Free)",
@@ -984,7 +987,10 @@ export function App(props: AppProps) {
     const readable = label.replace(/[-_]/g, " ").replace(/\b\w/g, (char) => char.toUpperCase())
     return `${readable}${free ? " (Free)" : ""}`
   }
-  const modelName = (id: string) => modelsCache().find((model) => model.id === id)?.name ?? fallbackModelName(id)
+  const modelName = (id: string) => {
+    const found = modelsCache().find((model) => model.id === id)
+    return found ? displayModelName(found) : fallbackModelName(id)
+  }
   const permissionRequest = () => {
     const current = overlay()
     return current?.kind === "permission" ? current.request : undefined
@@ -1674,19 +1680,29 @@ export function App(props: AppProps) {
         ])
         return
       }
-      setOptions(
-        models.map((model) => {
-          const ready = model.status === "ready"
-          return {
-            label: model.name,
-            value: model.id,
-            hint: `${model.provider} · ${ready ? "ready" : (model.status ?? "unknown")} · ${model.costTier}`,
-            description: model.statusMessage,
-            section: `${model.provider} · ${model.status ?? "unknown"}`,
-            disabled: !ready,
-          }
-        }),
-      )
+      const options = models.map((model) => {
+        const ready = model.status === "ready"
+        const status = ready ? "ready" : (model.status ?? "unknown")
+        return {
+          label: displayModelName(model),
+          value: model.id,
+          hint: model.official ? `official cloud · ${status}` : `${model.provider} · ${status} · ${model.costTier}`,
+          description: model.statusMessage,
+          section: `${model.official ? "Lavocode" : model.provider} · ${status}`,
+          disabled: !ready,
+        }
+      })
+      if (!options.some((option) => option.value === FIREFLY_MODEL_ID)) {
+        options.unshift({
+          label: "Firefly Lavocode",
+          value: FIREFLY_MODEL_ID,
+          hint: "not configured",
+          description: "Set LAVOCODE_FIREFLY_URL (docs/firefly.md); other models + Plan mode work.",
+          section: "Lavocode · unconfigured",
+          disabled: true,
+        })
+      }
+      setOptions(options)
     } catch (error) {
       closeOverlay()
       systemBlock(`Unable to list models: ${error instanceof Error ? error.message : String(error)}`, "error")
@@ -3095,7 +3111,10 @@ export function App(props: AppProps) {
       const name = modelName(modelId())
       return name.includes("(Free)") ? name.replace(" (Free)", "") : name
     }
-    const modelIsFree = () => modelName(modelId()).includes("(Free)") || modelId().startsWith("free:")
+    const modelIsOfficial = () =>
+      modelId() === FIREFLY_MODEL_ID || modelsCache().find((model) => model.id === modelId())?.official === true
+    const modelIsFree = () =>
+      !modelIsOfficial() && (modelName(modelId()).includes("(Free)") || modelId().startsWith("free:"))
     const topRule = () => "─".repeat(Math.max(4, width() - 2))
     const bottomRule = () => "─".repeat(Math.max(4, width() - 2))
 

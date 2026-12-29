@@ -1,13 +1,15 @@
-import { describe, expect, test } from "bun:test"
-import { defaultConfig, type StreamChunk, type StreamInput } from "@lavocode/schema"
+import { afterEach, beforeEach, describe, expect, test } from "bun:test"
+import { defaultConfig, displayModelName, type StreamChunk, type StreamInput } from "@lavocode/schema"
 import { streamTimeoutMs } from "../src/abort.js"
 import { anthropic } from "../src/anthropic.js"
 import { gemini } from "../src/gemini.js"
 import { ollama } from "../src/ollama.js"
 import {
   checkConnection,
+  clearModelCache,
   listModels,
   listReadyModels,
+  normalizeFireflyBaseURL,
   parseModel,
   streamModel,
   unavailableReason,
@@ -341,7 +343,18 @@ describe("provider registry", () => {
 
   test("advertises curated keyless-free models first alongside OpenRouter and keyed providers", async () => {
     const models = await listModels(defaultConfig())
-    expect(models[0]?.id).toBe("free:vireonix-auto")
+    expect(models[0]?.id).toBe("lavocode:firefly")
+    expect(models[0]).toMatchObject({
+      provider: "lavocode",
+      name: "Firefly",
+      official: true,
+      capabilities: ["coding", "bilingual-bangla-english"],
+    })
+    expect(models.slice(1, 4).map((model) => model.id)).toEqual([
+      "free:vireonix-auto",
+      "free:flm-auto",
+      "free:apiaifree",
+    ])
     const free = models.filter((model) => model.provider === "free")
     expect(free.map((model) => model.id)).toEqual(["free:vireonix-auto", "free:flm-auto", "free:apiaifree"])
     expect(free.map((model) => model.name)).toEqual(["Vireonix Auto (Free)", "FLM Auto (Free)", "Apiaifree (Free)"])
@@ -836,6 +849,197 @@ describe("provider registry", () => {
       ).toBe(true)
       expect(chunks.some((chunk) => chunk.type === "finish" && chunk.reason === "stop")).toBe(true)
       expect(chunks.some((chunk) => chunk.type === "error")).toBe(false)
+    } finally {
+      server.stop(true)
+    }
+  })
+})
+
+describe("Firefly official model", () => {
+  const envKeys = [
+    "LAVOCODE_FIREFLY_URL",
+    "LAVOCODE_FIREFLY_MODEL",
+    "LAVOCODE_FIREFLY_TIMEOUT_MS",
+    "LAVOCODE_FIREFLY_API_KEY",
+  ] as const
+  let saved: Record<string, string | undefined> = {}
+
+  const clearEnv = () => {
+    for (const key of envKeys) delete process.env[key]
+  }
+
+  const input = (modelId = "lavocode:firefly"): StreamInput => ({
+    modelId,
+    system: "system",
+    messages: [{ role: "user", content: [{ type: "text", text: "hi" }] }],
+    tools: [],
+  })
+
+  const chunksFor = async (modelId: string, config = defaultConfig()): Promise<StreamChunk[]> => {
+    const chunks: StreamChunk[] = []
+    for await (const chunk of streamModel(input(modelId), config)) chunks.push(chunk)
+    return chunks
+  }
+
+  const friendlyMessageAssertions = (message: string) => {
+    expect(message).toContain("Firefly Lavocode")
+    expect(message).toMatch(/LAVOCODE_FIREFLY_URL/)
+    expect(message).toContain("docs/firefly.md")
+    expect(message).toMatch(/Plan mode/i)
+    expect(message).toMatch(/\/models/)
+  }
+
+  // Bun runs tests in a file sequentially; clearing env before/after each test
+  // keeps Firefly readiness deterministic without affecting other suites.
+  beforeEach(() => {
+    saved = Object.fromEntries(envKeys.map((key) => [key, process.env[key]]))
+    clearEnv()
+  })
+
+  afterEach(() => {
+    clearEnv()
+    for (const [key, value] of Object.entries(saved)) if (value !== undefined) process.env[key] = value
+    clearModelCache()
+  })
+
+  test("is first in the catalog with official Lavocode branding and coding + bilingual capabilities", async () => {
+    const catalog = await listModels(defaultConfig())
+    const firefly = catalog[0]!
+    expect(firefly).toMatchObject({
+      id: "lavocode:firefly",
+      provider: "lavocode",
+      name: "Firefly",
+      official: true,
+      status: "unconfigured",
+      capabilities: ["coding", "bilingual-bangla-english"],
+    })
+    expect(displayModelName(firefly)).toBe("Firefly Lavocode")
+    expect(displayModelName(firefly)).not.toContain("Free")
+    expect(catalog.filter((model) => model.provider === "free").map((model) => model.id)).toEqual([
+      "free:vireonix-auto",
+      "free:flm-auto",
+      "free:apiaifree",
+    ])
+  })
+
+  test("fails gracefully with an actionable message when the endpoint is not configured", async () => {
+    const config = defaultConfig()
+    const models = await listModels(config)
+    const firefly = models.find((model) => model.id === "lavocode:firefly")!
+    expect(firefly.status).toBe("unconfigured")
+    friendlyMessageAssertions(firefly.statusMessage ?? "")
+
+    const reason = await unavailableReason("lavocode:firefly", config)
+    expect(reason).toBe(firefly.statusMessage)
+    friendlyMessageAssertions(reason ?? "")
+    friendlyMessageAssertions((await unavailableReason("firefly", config)) ?? "")
+
+    const chunks = await chunksFor("lavocode:firefly", config)
+    const error = chunks.find((chunk): chunk is Extract<StreamChunk, { type: "error" }> => chunk.type === "error")
+    expect(error).toBeDefined()
+    friendlyMessageAssertions(error?.message ?? "")
+    expect(chunks.some((chunk) => chunk.type === "finish" && chunk.reason === "error")).toBe(false)
+  })
+
+  test("streams OpenAI-compatible chat completions from a configured hosted endpoint", async () => {
+    const server = Bun.serve({
+      port: 0,
+      fetch(request) {
+        const url = new URL(request.url)
+        const body =
+          `data: {"choices":[{"delta":{"content":"নমস্কার from Firefly"}}]}\n\n` +
+          `data: {"choices":[{"delta":{},"finish_reason":"stop"}],"usage":{"prompt_tokens":3,"completion_tokens":5}}\n\n` +
+          `data: [DONE]\n\n`
+        if (url.pathname === "/v1/chat/completions") {
+          return new Response(body, { headers: { "content-type": "text/event-stream" } })
+        }
+        return Response.json({ data: [{ id: "firefly-hosted" }] })
+      },
+    })
+    try {
+      process.env.LAVOCODE_FIREFLY_URL = `${server.url}/v1/chat/completions`
+      process.env.LAVOCODE_FIREFLY_MODEL = "org/firefly-hosted"
+      process.env.LAVOCODE_FIREFLY_TIMEOUT_MS = "10000"
+      const config = defaultConfig()
+      const models = await listModels(config)
+      const firefly = models.find((model) => model.id === "lavocode:firefly")!
+      expect(firefly.status).toBe("ready")
+      expect(await unavailableReason("lavocode:firefly", config)).toBeUndefined()
+
+      const chunks = await chunksFor("lavocode:firefly", config)
+      expect(chunks.some((chunk) => chunk.type === "text.delta" && chunk.text.includes("নমস্কার"))).toBe(true)
+      expect(chunks.some((chunk) => chunk.type === "finish" && chunk.reason === "stop")).toBe(true)
+      expect(chunks.some((chunk) => chunk.type === "error")).toBe(false)
+    } finally {
+      server.stop(true)
+    }
+  })
+
+  test("sends the configured model and optional auth to a hosted endpoint", async () => {
+    const seen: Array<{ path: string; model: unknown; auth: string | undefined }> = []
+    const server = Bun.serve({
+      port: 0,
+      async fetch(request) {
+        const url = new URL(request.url)
+        const auth = request.headers.get("authorization") ?? undefined
+        if (url.pathname === "/v1/chat/completions") {
+          const body = (await request.json()) as { model?: unknown }
+          seen.push({ path: url.pathname, model: body.model, auth })
+          return new Response(
+            `data: {"choices":[{"delta":{"content":"ok"}}]}\n\n` +
+              `data: {"choices":[{"delta":{},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n`,
+            { headers: { "content-type": "text/event-stream" } },
+          )
+        }
+        return Response.json({ data: [] })
+      },
+    })
+    try {
+      process.env.LAVOCODE_FIREFLY_URL = `${server.url}`
+      process.env.LAVOCODE_FIREFLY_MODEL = "org/firefly-qwen"
+      process.env.LAVOCODE_FIREFLY_API_KEY = "hosted-token"
+      const chunks = await chunksFor("lavocode:firefly")
+      expect(chunks.some((chunk) => chunk.type === "text.delta" && chunk.text === "ok")).toBe(true)
+      expect(seen).toEqual([{ path: "/v1/chat/completions", model: "org/firefly-qwen", auth: "Bearer hosted-token" }])
+      expect(normalizeFireflyBaseURL(`${server.url}/v1/chat/completions`)).toBe(`${server.url}/v1`)
+    } finally {
+      server.stop(true)
+    }
+  })
+
+  test("fails gracefully on an unreachable or erroring endpoint without leaking URLs", async () => {
+    process.env.LAVOCODE_FIREFLY_URL = "http://127.0.0.1:1/v1?token=secret-value"
+    const config = defaultConfig()
+    const firefly = (await listModels(config)).find((model) => model.id === "lavocode:firefly")!
+    expect(firefly.status).toBe("unavailable")
+    friendlyMessageAssertions(firefly.statusMessage ?? "")
+    expect(firefly.statusMessage).not.toContain("secret-value")
+
+    const reason = await unavailableReason("lavocode:firefly", config)
+    friendlyMessageAssertions(reason ?? "")
+    expect(reason).not.toContain("secret-value")
+
+    const chunks = await chunksFor("lavocode:firefly", config)
+    const error = chunks.find((chunk): chunk is Extract<StreamChunk, { type: "error" }> => chunk.type === "error")
+    expect(error).toBeDefined()
+    friendlyMessageAssertions(error?.message ?? "")
+    expect(error?.message).not.toContain("secret-value")
+  })
+
+  test("refresh readiness when the endpoint environment changes", async () => {
+    const config = defaultConfig()
+    expect((await listModels(config)).find((model) => model.id === "lavocode:firefly")?.status).toBe("unconfigured")
+    const server = Bun.serve({
+      port: 0,
+      fetch() {
+        return Response.json({ data: [] })
+      },
+    })
+    try {
+      process.env.LAVOCODE_FIREFLY_URL = `${server.url}/v1`
+      expect((await listModels(config)).find((model) => model.id === "lavocode:firefly")?.status).toBe("ready")
+      delete process.env.LAVOCODE_FIREFLY_URL
+      expect((await listModels(config)).find((model) => model.id === "lavocode:firefly")?.status).toBe("unconfigured")
     } finally {
       server.stop(true)
     }

@@ -615,6 +615,54 @@ describe("local service", () => {
     }
   })
 
+  test("lists official Firefly Lavocode first when a hosted endpoint is configured", async () => {
+    const previousURL = process.env.LAVOCODE_FIREFLY_URL
+    const endpoint = Bun.serve({
+      port: 0,
+      fetch() {
+        return Response.json({ data: [{ id: "firefly" }] })
+      },
+    })
+    try {
+      process.env.LAVOCODE_FIREFLY_URL = `${endpoint.url}/v1`
+      home = await mkdtemp(join(tmpdir(), "lavocode-service-"))
+      process.env.LAVOCODE_HOME = home
+      const projectPath = await mkdtemp(join(tmpdir(), "lavocode-project-"))
+      projects.push(projectPath)
+      service = await startService({ projectPath, config: defaultConfig(), token: "test-token", port: 0 })
+      const headers = { authorization: "Bearer test-token" }
+
+      const models = (await (await fetch(`${service.info.url}/models`, { headers })).json()) as Array<{
+        id: string
+        name: string
+        provider: string
+        official?: boolean
+        status?: string
+      }>
+      expect(models[0]).toMatchObject({
+        id: "lavocode:firefly",
+        name: "Firefly",
+        provider: "lavocode",
+        official: true,
+        status: "ready",
+      })
+      expect(models.some((model) => model.id === "free:vireonix-auto" && model.status === "ready")).toBe(true)
+
+      const created = await fetch(`${service.info.url}/session`, {
+        method: "POST",
+        headers: { ...headers, "content-type": "application/json" },
+        body: JSON.stringify({ projectPath, modelId: "lavocode:firefly" }),
+      })
+      expect(created.status).toBe(201)
+      expect((await created.json()) as { modelId: string }).toMatchObject({ modelId: "lavocode:firefly" })
+    } finally {
+      if (previousURL === undefined) delete process.env.LAVOCODE_FIREFLY_URL
+      else process.env.LAVOCODE_FIREFLY_URL = previousURL
+      endpoint.stop(true)
+      clearModelCache()
+    }
+  })
+
   test("publishes manual compaction lifecycle events", async () => {
     home = await mkdtemp(join(tmpdir(), "lavocode-service-"))
     process.env.LAVOCODE_HOME = home

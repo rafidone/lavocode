@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test"
-import { Config, Event, Session, defaultConfig } from "../src/index.js"
+import { Config, displayModelName, Event, FIREFLY_MODEL_ID, ModelInfo, Session, defaultConfig } from "../src/index.js"
 
 describe("schemas", () => {
   test("config defaults", () => {
@@ -44,5 +44,25 @@ describe("schemas", () => {
         updatedAt: 1,
       }),
     ).toThrow()
+  })
+
+  test("official Firefly metadata and display name", () => {
+    const firefly = ModelInfo.parse({
+      id: FIREFLY_MODEL_ID,
+      provider: "lavocode",
+      name: "Firefly",
+      official: true,
+      capabilities: ["coding", "bilingual-bangla-english"],
+      contextWindow: 128000,
+    })
+    expect(firefly.official).toBe(true)
+    expect(displayModelName(firefly)).toBe("Firefly Lavocode")
+    expect(displayModelName({ ...firefly, official: false })).toBe("Firefly")
+    expect(
+      displayModelName({
+        name: "Vireonix Auto (Free)",
+        provider: "free",
+      }),
+    ).toBe("Vireonix Auto (Free)")
   })
 })

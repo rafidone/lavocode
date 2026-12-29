@@ -7,6 +7,17 @@ import type { ModelInfo } from "@lavocode/schema"
  */
 export const MODEL_CATALOG: ModelInfo[] = [
   {
+    id: "lavocode:firefly",
+    provider: "lavocode",
+    name: "Firefly",
+    official: true,
+    capabilities: ["coding", "bilingual-bangla-english"],
+    contextWindow: 128000,
+    tools: true,
+    reasoning: true,
+    costTier: "free",
+  },
+  {
     id: "free:vireonix-auto",
     provider: "free",
     name: "Vireonix Auto (Free)",

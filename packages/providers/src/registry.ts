@@ -1,7 +1,15 @@
-import type { Config, ModelInfo, ProviderId, StreamChunk, StreamInput } from "@lavocode/schema"
+import {
+  FIREFLY_MODEL_ID,
+  type Config,
+  type ModelInfo,
+  type ProviderId,
+  type StreamChunk,
+  type StreamInput,
+} from "@lavocode/schema"
 import { withTimeoutSignal, streamTimeoutMs } from "./abort.js"
 import { anthropic } from "./anthropic.js"
 import { catalogFor, isCuratedModel, MODEL_CATALOG } from "./catalog.js"
+import { fireflyEndpointKey, fireflyReadiness, fireflyStream, fireflyUnavailableMessage } from "./firefly.js"
 import { gemini } from "./gemini.js"
 import { ollama } from "./ollama.js"
 import { openAICompatible } from "./openai-compatible.js"
@@ -73,12 +81,19 @@ const FREE_ENDPOINTS: Record<string, { baseURL: string; model: string }> = {
   apiaifree: { baseURL: "https://api.apiaifree.com/v1", model: "free-ai" },
 }
 
-async function readinessFor(provider: ProviderId, config: Config): Promise<Readiness> {
+export function isFireflyModel(modelId: string): boolean {
+  return modelId === FIREFLY_MODEL_ID || modelId === "firefly" || modelId === "lavocode/firefly"
+}
+
+async function readinessFor(provider: ProviderId, config: Config, model?: ModelInfo): Promise<Readiness> {
   if (config.providers[provider]?.enabled === false) {
     return { status: "unavailable", message: `Provider ${provider} is disabled in configuration.` }
   }
   if (provider === "free") {
     return { status: "ready", message: "Built-in free model (no API key required)" }
+  }
+  if (provider === "lavocode" && (model?.official || isFireflyModel(model?.id ?? ""))) {
+    return fireflyReadiness(config)
   }
   if (provider === "lavocode") {
     const gateway = config.gatewayURL.replace(/\/$/, "")
@@ -104,10 +119,6 @@ async function readinessFor(provider: ProviderId, config: Config): Promise<Readi
   return config.providers[provider]?.apiKey
     ? { status: "ready", message: `${provider} API key configured` }
     : unconfiguredReadiness(provider)
-}
-
-function withStatus(models: ModelInfo[], readiness: Readiness): ModelInfo[] {
-  return models.map((model) => ({ ...model, status: readiness.status, statusMessage: readiness.message }))
 }
 
 type OllamaInstall = {
@@ -164,7 +175,12 @@ async function curatedModelsFor(provider: ProviderId, config: Config): Promise<M
   if (provider === "ollama") return (await inspectOllama(config)).models
   const template = catalogFor(provider)
   if (template.length === 0) return []
-  return withStatus(template, await readinessFor(provider, config))
+  return Promise.all(
+    template.map(async (model) => {
+      const readiness = await readinessFor(provider, config, model)
+      return { ...model, status: readiness.status, statusMessage: readiness.message }
+    }),
+  )
 }
 
 const openAICompatibleProvider = (id: ProviderId, baseURL: (config: Config) => string): Provider => ({
@@ -262,7 +278,26 @@ const providers: Record<ProviderId, Provider> = {
       return ollama(contextFor("ollama", model, input, config, ollamaBaseURL(config), undefined, signal))
     },
   },
-  lavocode: openAICompatibleProvider("lavocode", (config) => `${config.gatewayURL}/v1`),
+  lavocode: {
+    id: "lavocode",
+    async listModels(config) {
+      return curatedModelsFor("lavocode", config)
+    },
+    stream(model, input, config, signal) {
+      if (isFireflyModel(model) || isFireflyModel(input.modelId)) return fireflyStream(input, config, signal)
+      return openAICompatible(
+        contextFor(
+          "lavocode",
+          model,
+          input,
+          config,
+          `${config.gatewayURL.replace(/\/$/, "")}/v1`,
+          config.providers.lavocode?.apiKey,
+          signal,
+        ),
+      )
+    },
+  },
   free: {
     id: "free",
     async listModels(config) {
@@ -290,6 +325,7 @@ const MODEL_CACHE_TTL_MS = 30_000
 function modelCacheKey(config: Config): string {
   return JSON.stringify({
     gatewayURL: config.gatewayURL,
+    firefly: fireflyEndpointKey(config),
     providers: Object.fromEntries(
       (Object.keys(providers) as ProviderId[]).map((id) => [
         id,
@@ -367,7 +403,8 @@ export async function unavailableReason(modelId: string, config: Config): Promis
     return undefined
   }
 
-  const readiness = await readinessFor(provider, config)
+  const curatedEntry = MODEL_CATALOG.find((model) => model.id === curated)
+  const readiness = await readinessFor(provider, config, curatedEntry)
   if (readiness.status !== "ready") return readiness.message
   return undefined
 }
@@ -467,7 +504,13 @@ export async function checkConnection(config: Config, input: ConnectionInput): P
   return { ok: true, message: `${input.provider} enabled`, models: await listReadyModels(candidate) }
 }
 
-function streamErrorMessage(provider: ProviderId, config: Config, message: string): string | undefined {
+function streamErrorMessage(
+  provider: ProviderId,
+  config: Config,
+  message: string,
+  modelId?: string,
+): string | undefined {
+  if (isFireflyModel(modelId ?? "")) return fireflyUnavailableMessage(message)
   if (!/fetch failed|ECONNREFUSED|ENOTFOUND|ETIMEDOUT|timeout|network|socket/i.test(message)) return undefined
   if (provider === "lavocode") {
     return `Lavocode gateway at ${config.gatewayURL} is unreachable. Run /connect lavocode <url> or choose another provider with /models.`
@@ -517,7 +560,7 @@ export async function* streamModel(
       }
       return
     }
-    yield { type: "error", message: streamErrorMessage(provider, config, message) ?? message }
+    yield { type: "error", message: streamErrorMessage(provider, config, message, input.modelId) ?? message }
   } finally {
     timeout.done()
   }
